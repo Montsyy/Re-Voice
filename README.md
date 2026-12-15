@@ -63,7 +63,7 @@ Runtime: PulseAudio, PipeWire (dengan pipewire-pulse) atau ALSA.
   - Android SDK Platform 36, Build-Tools 36.
   - NDK 28.2.13676358 (sesuai `flutter.ndkVersion`).
   - CMake 3.22.1 (dari SDK Manager).
-- JDK 17 atau 21.
+- JDK 21 (lint AGP 9 gagal pada JDK 17).
 - Perangkat atau emulator Android 7.0 (API 24) ke atas. Di emulator, aktifkan input mikrofon host (Extended controls > Microphone).
 
 Contoh instalasi paket SDK lewat command line:
