@@ -2,22 +2,79 @@ name: Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: version
+        run: |
+          version=$(sed -n 's/^version: *\([^+]*\).*/\1/p' pubspec.yaml)
+          app_version=$(sed -n "s/^const String kAppVersion = '\(.*\)';/\1/p" lib/app_info.dart)
+          if [ "$version" != "$app_version" ]; then
+            echo "::error::pubspec.yaml ($version) dan kAppVersion ($app_version) berbeda"
+            exit 1
+          fi
+          tag="v$version"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            if [ "$GITHUB_REF_NAME" != "$tag" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME tidak sesuai versi $tag"
+              exit 1
+            fi
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          elif git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
+            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "Tag $tag sudah ada, rilis dibangun ulang."
+              echo "release=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Tag $tag sudah ada, rilis dilewati."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            if ! grep -q "^## \[$version\]" CHANGELOG.md; then
+              echo "::error::CHANGELOG.md belum memiliki bagian [$version]"
+              exit 1
+            fi
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$tag" -m "Revoice $version"
+            git push origin "$tag"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   android:
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
     runs-on: ubuntu-latest
     env:
+      TAG: ${{ needs.prepare.outputs.tag }}
       KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -40,16 +97,22 @@ jobs:
       - name: Package
         run: |
           mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-release.apk "dist/Revoice-${GITHUB_REF_NAME}-android.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/Revoice-${TAG}-android.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: android
           path: dist/*
 
   linux:
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
       - name: System packages
         run: sudo apt-get update && sudo apt-get install -y ninja-build libgtk-3-dev
       - uses: subosito/flutter-action@v2
@@ -60,17 +123,23 @@ jobs:
       - name: Package
         run: |
           mkdir -p dist
-          cp -r build/linux/x64/release/bundle "Revoice-${GITHUB_REF_NAME}-linux-x64"
-          tar -czf "dist/Revoice-${GITHUB_REF_NAME}-linux-x64.tar.gz" "Revoice-${GITHUB_REF_NAME}-linux-x64"
+          cp -r build/linux/x64/release/bundle "Revoice-${TAG}-linux-x64"
+          tar -czf "dist/Revoice-${TAG}-linux-x64.tar.gz" "Revoice-${TAG}-linux-x64"
       - uses: actions/upload-artifact@v4
         with:
           name: linux
           path: dist/*
 
   windows:
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -80,7 +149,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          $name = "Revoice-$env:GITHUB_REF_NAME-windows-x64"
+          $name = "Revoice-$env:TAG-windows-x64"
           Copy-Item -Recurse build/windows/x64/runner/Release $name
           Compress-Archive -Path $name -DestinationPath "dist/$name.zip"
       - uses: actions/upload-artifact@v4
@@ -89,17 +158,23 @@ jobs:
           path: dist/*
 
   publish:
-    needs: [android, linux, windows]
+    needs: [prepare, android, linux, windows]
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
       - name: Release notes
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="${TAG#v}"
           awk -v v="$version" '
             $0 ~ "^## \\[" v "\\]" { found = 1; next }
             found && /^## \[/ { exit }
@@ -107,7 +182,8 @@ jobs:
           ' CHANGELOG.md > notes.md
       - uses: softprops/action-gh-release@v2
         with:
-          name: Revoice ${{ github.ref_name }}
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: Revoice ${{ needs.prepare.outputs.tag }}
           body_path: notes.md
-          prerelease: ${{ startsWith(github.ref_name, 'v0.') }}
+          prerelease: ${{ startsWith(needs.prepare.outputs.tag, 'v0.') }}
           files: dist/*
