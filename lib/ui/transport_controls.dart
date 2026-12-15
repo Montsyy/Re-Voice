@@ -27,7 +27,7 @@ class TransportControls extends StatelessWidget {
         final timerStyle = (compact ? theme.textTheme.headlineMedium : theme.textTheme.displaySmall)?.copyWith(
           fontFeatures: kTabularFigures,
           fontWeight: FontWeight.w600,
-          color: recording && !paused ? ReVoiceColors.record : theme.colorScheme.onSurface,
+          color: recording && !paused ? RevoiceColors.record : theme.colorScheme.onSurface,
         );
         final timer = ValueListenableBuilder<Duration>(
           valueListenable: recorder.elapsed,
@@ -119,9 +119,9 @@ class RecorderStatusChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final (String label, Color color) = switch (recorder) {
-      RecorderController(isRecording: true, isPaused: true) => ('DIJEDA', ReVoiceColors.meterYellow),
-      RecorderController(isRecording: true) => ('MEREKAM', ReVoiceColors.record),
-      RecorderController(isInputActive: true) => ('MONITOR', ReVoiceColors.meterGreen),
+      RecorderController(isRecording: true, isPaused: true) => ('DIJEDA', RevoiceColors.meterYellow),
+      RecorderController(isRecording: true) => ('MEREKAM', RevoiceColors.record),
+      RecorderController(isInputActive: true) => ('MONITOR', RevoiceColors.meterGreen),
       RecorderController(isInitialized: false) => ('MEMUAT', theme.colorScheme.outline),
       _ => ('INPUT MATI', theme.colorScheme.outline),
     };
@@ -157,7 +157,7 @@ class RecordButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final enabled = onPressed != null;
-    final fill = enabled || recording ? ReVoiceColors.record : scheme.onSurface.withValues(alpha: 0.12);
+    final fill = enabled || recording ? RevoiceColors.record : scheme.onSurface.withValues(alpha: 0.12);
     return Tooltip(
       message: recording ? 'Sedang merekam' : 'Mulai merekam',
       child: Semantics(
@@ -172,7 +172,7 @@ class RecordButton extends StatelessWidget {
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             border: Border.all(
-              color: recording && !paused ? ReVoiceColors.record : scheme.outlineVariant,
+              color: recording && !paused ? RevoiceColors.record : scheme.outlineVariant,
               width: recording && !paused ? 4 : 2,
             ),
           ),

@@ -15,7 +15,7 @@ class RecordingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Re-Voice"
+        val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Revoice"
         val text = intent?.getStringExtra(EXTRA_TEXT) ?: ""
         val notification = buildNotification(title, text)
         try {
@@ -39,7 +39,7 @@ class RecordingService : Service() {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(CHANNEL_ID, "Perekaman", NotificationManager.IMPORTANCE_LOW)
-            channel.description = "Notifikasi saat Re-Voice sedang merekam"
+            channel.description = "Notifikasi saat Revoice sedang merekam"
             channel.setShowBadge(false)
             manager.createNotificationChannel(channel)
         }

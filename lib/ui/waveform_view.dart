@@ -15,7 +15,7 @@ class WaveformView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final color = recording ? ReVoiceColors.record : scheme.primary;
+    final color = recording ? RevoiceColors.record : scheme.primary;
     return Semantics(
       label: 'Waveform input',
       child: RepaintBoundary(

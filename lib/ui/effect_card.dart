@@ -183,8 +183,8 @@ class GateIndicator extends StatelessWidget {
         final (String label, Color color, bool lit) = switch ((enabled, state.active, state.gateOpen)) {
           (false, _, _) => ('Bypass', theme.colorScheme.outline, false),
           (true, false, _) => ('Idle', theme.colorScheme.outline, false),
-          (true, true, true) => ('Terbuka', ReVoiceColors.gateOpen, true),
-          (true, true, false) => ('Tertutup', ReVoiceColors.gateClosed, true),
+          (true, true, true) => ('Terbuka', RevoiceColors.gateOpen, true),
+          (true, true, false) => ('Tertutup', RevoiceColors.gateClosed, true),
         };
         return Semantics(
           label: 'Status gate $label',

@@ -4,14 +4,14 @@ import 'dart:ui' show AppLifecycleState;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
-import 'package:re_voice/ffi/audio_bindings.dart';
-import 'package:re_voice/state/effect_settings.dart';
-import 'package:re_voice/state/platform_bridge.dart';
-import 'package:re_voice/state/playback_controller.dart';
-import 'package:re_voice/state/recorder_controller.dart';
-import 'package:re_voice/state/recording_settings.dart';
-import 'package:re_voice/state/recordings_repository.dart';
-import 'package:re_voice/state/settings_store.dart';
+import 'package:revoice/ffi/audio_bindings.dart';
+import 'package:revoice/state/effect_settings.dart';
+import 'package:revoice/state/platform_bridge.dart';
+import 'package:revoice/state/playback_controller.dart';
+import 'package:revoice/state/recorder_controller.dart';
+import 'package:revoice/state/recording_settings.dart';
+import 'package:revoice/state/recordings_repository.dart';
+import 'package:revoice/state/settings_store.dart';
 
 import 'support/fakes.dart';
 

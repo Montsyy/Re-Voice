@@ -2,9 +2,9 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' show Rect;
 
-import 'package:re_voice/ffi/audio_bindings.dart';
-import 'package:re_voice/state/file_actions.dart';
-import 'package:re_voice/state/platform_bridge.dart';
+import 'package:revoice/ffi/audio_bindings.dart';
+import 'package:revoice/state/file_actions.dart';
+import 'package:revoice/state/platform_bridge.dart';
 
 void writeTestWav(String path, {int sampleRate = 48000, int channels = 1, int frames = 0, int bits = 16}) {
   final blockAlign = channels * bits ~/ 8;

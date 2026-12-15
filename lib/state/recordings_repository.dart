@@ -159,7 +159,7 @@ Future<Directory> resolveRecordingsDirectory() async {
   } on Object {
     base = await getApplicationSupportDirectory();
   }
-  return Directory(p.join(base.path, 'Re-Voice'));
+  return Directory(p.join(base.path, 'Revoice'));
 }
 
 class RecordingsRepository {

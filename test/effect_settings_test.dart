@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:re_voice/ffi/audio_bindings.dart';
-import 'package:re_voice/state/effect_settings.dart';
+import 'package:revoice/ffi/audio_bindings.dart';
+import 'package:revoice/state/effect_settings.dart';
 
 void main() {
   group('EngineParam', () {

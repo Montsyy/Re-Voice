@@ -16,7 +16,7 @@ abstract interface class PlatformBridge {
 class DefaultPlatformBridge implements PlatformBridge {
   DefaultPlatformBridge({bool? isAndroid}) : _isAndroid = isAndroid ?? Platform.isAndroid;
 
-  static const MethodChannel channel = MethodChannel('re_voice/platform');
+  static const MethodChannel channel = MethodChannel('revoice/platform');
 
   final bool _isAndroid;
 

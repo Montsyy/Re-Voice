@@ -1,4 +1,8 @@
-# Re-Voice
+<p align="center"><img src="assets/branding/revoice_logo.png" width="128" alt="Logo Revoice"></p>
+
+# Revoice
+
+Versi terbaru: **0.1.0** (lihat [CHANGELOG.md](CHANGELOG.md)).
 
 Perekam suara lintas platform (Windows, Linux, Android) dengan pemrosesan audio real-time. UI dibangun dengan Flutter, sedangkan engine audio dan DSP ditulis dalam C++17 di atas [miniaudio](https://miniaud.io) dan dipanggil lewat `dart:ffi`.
 
@@ -83,7 +87,7 @@ flutter pub get
 ```bash
 flutter run -d linux
 flutter build linux --release
-./build/linux/x64/release/bundle/re_voice
+./build/linux/x64/release/bundle/revoice
 ```
 Bundle berisi `lib/libaudio_engine.so` di samping `libapp.so`; salin seluruh folder `bundle/` bila mendistribusikan.
 
@@ -92,9 +96,9 @@ Jalankan dari "Developer PowerShell for VS 2022" atau terminal biasa setelah Vis
 ```powershell
 flutter run -d windows
 flutter build windows --release
-.\build\windows\x64\runner\Release\re_voice.exe
+.\build\windows\x64\runner\Release\revoice.exe
 ```
-`audio_engine.dll` disalin otomatis ke folder yang sama dengan `re_voice.exe`.
+`audio_engine.dll` disalin otomatis ke folder yang sama dengan `revoice.exe`.
 
 ### Android
 ```bash
@@ -103,14 +107,46 @@ flutter run -d <id-perangkat>
 flutter build apk --release
 flutter build appbundle --release
 ```
-Library `libaudio_engine.so` dibangun oleh Gradle melalui `externalNativeBuild` untuk semua ABI (arm64-v8a, armeabi-v7a, x86_64) dan dikemas ke dalam APK. Build release saat ini ditandatangani dengan debug key; atur `signingConfigs` sendiri sebelum publikasi.
+Library `libaudio_engine.so` dibangun oleh Gradle melalui `externalNativeBuild` untuk semua ABI (arm64-v8a, armeabi-v7a, x86_64) dan dikemas ke dalam APK.
+
+#### Signing release
+Tanpa `android/key.properties`, build release ditandatangani dengan debug key (cukup untuk uji coba, tidak untuk Play Store). Untuk kunci release:
+```bash
+keytool -genkey -v -keystore android/release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias revoice
+```
+Lalu buat `android/key.properties` (sudah diabaikan git):
+```properties
+storeFile=release.jks
+storePassword=<password-keystore>
+keyAlias=revoice
+keyPassword=<password-key>
+```
+Simpan keystore baik-baik: update aplikasi harus ditandatangani dengan kunci yang sama.
+
+## Rilis
+
+Versi aplikasi diatur di `pubspec.yaml` (`version: 0.1.0+1`, angka setelah `+` adalah versionCode Android) dan dicerminkan oleh `kAppVersion` di `lib/app_info.dart`; test `test/app_info_test.dart` memastikan keduanya sama.
+
+Membuat rilis:
+1. Perbarui versi di `pubspec.yaml`, `lib/app_info.dart`, dan `CHANGELOG.md`.
+2. Buat dan push tag, misalnya `git tag v0.1.0 && git push origin v0.1.0`.
+3. Workflow `.github/workflows/release.yml` membangun APK, bundle Linux (`.tar.gz`), dan Windows (`.zip`), lalu menerbitkan GitHub Release dengan catatan dari `CHANGELOG.md`. Versi `0.x` ditandai sebagai pre-release.
+
+APK di GitHub Release ditandatangani dengan kunci release bila secret repositori `ANDROID_KEYSTORE_BASE64` (isi `base64 -w0 release.jks`), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, dan `ANDROID_KEY_PASSWORD` diisi; jika tidak, memakai debug key.
+
+Logo dan semua ikon platform (launcher Android termasuk adaptive dan themed icon, ikon jendela Linux, `app_icon.ico` Windows) dihasilkan dari satu sumber:
+```bash
+pip install cairosvg pillow
+python3 tool/generate_icons.py
+```
+File `linux/revoice.desktop` disertakan di bundle Linux untuk integrasi menu desktop.
 
 ## Lokasi Rekaman
 
 | Platform | Folder |
 |---|---|
-| Linux | `~/Documents/Re-Voice` (direktori XDG Documents) |
-| Windows | `%USERPROFILE%\Documents\Re-Voice` |
+| Linux | `~/Documents/Revoice` (direktori XDG Documents) |
+| Windows | `%USERPROFILE%\Documents\Revoice` |
 | Android | `Android/data/com.montsyy.revoice/files/Recordings` (penyimpanan khusus aplikasi, gunakan menu Bagikan untuk mengirim file) |
 
 Variabel lingkungan `REVOICE_RECORDINGS_DIR` dapat menimpa folder ini (berguna untuk pengujian di desktop). Nama file default: `Rekaman_YYYY-MM-DD_HH-MM-SS.wav`.

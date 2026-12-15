@@ -161,7 +161,7 @@ class InputStatusBanner extends StatelessWidget {
         if (recorder.permission == MicPermissionStatus.permanentlyDenied) {
           return _Banner(
             icon: Icons.mic_off_rounded,
-            message: 'Izin mikrofon ditolak permanen. Aktifkan izin Mikrofon untuk Re-Voice melalui pengaturan aplikasi.',
+            message: 'Izin mikrofon ditolak permanen. Aktifkan izin Mikrofon untuk Revoice melalui pengaturan aplikasi.',
             actions: [
               FilledButton(onPressed: recorder.openAppSettings, child: const Text('Buka Pengaturan')),
             ],
@@ -170,7 +170,7 @@ class InputStatusBanner extends StatelessWidget {
         if (recorder.permission != MicPermissionStatus.granted) {
           return _Banner(
             icon: Icons.mic_none_rounded,
-            message: 'Re-Voice memerlukan izin mikrofon untuk memantau level dan merekam suara.',
+            message: 'Revoice memerlukan izin mikrofon untuk memantau level dan merekam suara.',
             actions: [
               FilledButton(
                 key: const Key('grant-permission'),

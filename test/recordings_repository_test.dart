@@ -3,7 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
-import 'package:re_voice/state/recordings_repository.dart';
+import 'package:revoice/state/recordings_repository.dart';
 
 import 'support/fakes.dart';
 

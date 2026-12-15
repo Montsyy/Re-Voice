@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app_info.dart';
 import '../state/recorder_controller.dart';
+import 'about.dart';
 import 'app_scope.dart';
 import 'recorder_page.dart';
 import 'recordings_page.dart';
@@ -85,7 +87,7 @@ class _HomeShellState extends State<HomeShell> with SingleTickerProviderStateMix
     final recorder = services.recorder;
     final pages = IndexedStack(index: _index, children: const [RecorderPage(), RecordingsPage()]);
     final appBar = AppBar(
-      title: const Text('Re-Voice'),
+      title: const AppTitle(),
       actions: [
         ListenableBuilder(
           listenable: recorder,
@@ -106,6 +108,12 @@ class _HomeShellState extends State<HomeShell> with SingleTickerProviderStateMix
           onPressed: () => showRecordingSettingsSheet(context),
           icon: const Icon(Icons.settings_outlined),
         ),
+        IconButton(
+          key: const Key('about-button'),
+          tooltip: 'Tentang $kAppName',
+          onPressed: () => showRevoiceAbout(context),
+          icon: const Icon(Icons.info_outline_rounded),
+        ),
         const SizedBox(width: 8),
       ],
     );
@@ -116,7 +124,7 @@ class _HomeShellState extends State<HomeShell> with SingleTickerProviderStateMix
           listenable: recorder,
           builder: (context, _) => Badge(
             isLabelVisible: recorder.isRecording,
-            backgroundColor: ReVoiceColors.record,
+            backgroundColor: RevoiceColors.record,
             smallSize: 10,
             child: const Icon(Icons.mic_none_rounded),
           ),

@@ -259,7 +259,7 @@ class RecorderController extends ChangeNotifier {
       _droppedWarned = false;
       elapsed.value = Duration.zero;
       _repository.notifyChanged();
-      unawaited(_platform.startRecordingService(title: 'Re-Voice sedang merekam', text: p.basename(path)));
+      unawaited(_platform.startRecordingService(title: 'Revoice sedang merekam', text: p.basename(path)));
       return true;
     } finally {
       _setBusy(false);

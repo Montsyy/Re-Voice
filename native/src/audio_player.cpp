@@ -188,7 +188,7 @@ int32_t AudioPlayer::open(const std::string& utf8_path) {
   device_config.dataCallback = &AudioPlayer::dataCallback;
   device_config.pUserData = this;
   device_config.performanceProfile = ma_performance_profile_conservative;
-  device_config.pulse.pStreamNamePlayback = "Re-Voice";
+  device_config.pulse.pStreamNamePlayback = "Revoice";
   device_config.aaudio.usage = ma_aaudio_usage_media;
   device_config.aaudio.contentType = ma_aaudio_content_type_speech;
   if (ma_device_init(context_, &device_config, &device_) != MA_SUCCESS) {

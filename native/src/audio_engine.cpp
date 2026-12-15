@@ -322,7 +322,7 @@ rv_engine* rv_engine_create(uint32_t flags) {
   try {
     auto engine = std::make_unique<rv_engine>();
     ma_context_config config = ma_context_config_init();
-    config.pulse.pApplicationName = "Re-Voice";
+    config.pulse.pApplicationName = "Revoice";
     ma_result result = MA_ERROR;
     if ((flags & RV_ENGINE_FLAG_NULL_BACKEND) != 0u) {
       ma_backend backends[] = {ma_backend_null};
@@ -416,7 +416,7 @@ int32_t rv_engine_start(rv_engine* engine, int32_t device_index, uint32_t sample
     config.notificationCallback = onNotification;
     config.pUserData = &e;
     config.wasapi.usage = ma_wasapi_usage_pro_audio;
-    config.pulse.pStreamNameCapture = "Re-Voice";
+    config.pulse.pStreamNameCapture = "Revoice";
     config.aaudio.inputPreset = ma_aaudio_input_preset_voice_recognition;
     config.opensl.recordingPreset = ma_opensl_recording_preset_voice_recognition;
 

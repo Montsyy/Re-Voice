@@ -328,7 +328,7 @@ class RecordingTile extends StatelessWidget {
       key: Key('recording-${item.fileName}'),
       selected: current,
       leading: active
-          ? const Icon(Icons.fiber_manual_record_rounded, color: ReVoiceColors.record)
+          ? const Icon(Icons.fiber_manual_record_rounded, color: RevoiceColors.record)
           : IconButton.filledTonal(
               tooltip: playing ? 'Jeda' : 'Putar',
               onPressed: canPlay ? () => onAction(RecordingAction.play, null) : null,

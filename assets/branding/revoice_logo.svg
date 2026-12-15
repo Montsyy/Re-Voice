@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#2EC4B0"/>
+    <stop offset="1" stop-color="#0B5F58"/>
+  </linearGradient></defs>
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#bg)"/>
+  
+  <g transform="translate(512 512) scale(0.86) translate(-512 -506)">
+    <path d="M 512 196 H 512 A 120 120 0 0 1 632 316 V 444 A 120 120 0 0 1 512 564 H 512 A 120 120 0 0 1 392 444 V 316 A 120 120 0 0 1 512 196 Z M 424 345.0 H 424 A 14 14 0 0 1 438 359.0 V 401.0 A 14 14 0 0 1 424 415.0 H 424 A 14 14 0 0 1 410 401.0 V 359.0 A 14 14 0 0 1 424 345.0 Z M 468 305.0 H 468 A 14 14 0 0 1 482 319.0 V 441.0 A 14 14 0 0 1 468 455.0 H 468 A 14 14 0 0 1 454 441.0 V 319.0 A 14 14 0 0 1 468 305.0 Z M 512 265.0 H 512 A 14 14 0 0 1 526 279.0 V 481.0 A 14 14 0 0 1 512 495.0 H 512 A 14 14 0 0 1 498 481.0 V 279.0 A 14 14 0 0 1 512 265.0 Z M 556 305.0 H 556 A 14 14 0 0 1 570 319.0 V 441.0 A 14 14 0 0 1 556 455.0 H 556 A 14 14 0 0 1 542 441.0 V 319.0 A 14 14 0 0 1 556 305.0 Z M 600 345.0 H 600 A 14 14 0 0 1 614 359.0 V 401.0 A 14 14 0 0 1 600 415.0 H 600 A 14 14 0 0 1 586 401.0 V 359.0 A 14 14 0 0 1 600 345.0 Z" fill="white" fill-rule="evenodd"/>
+    <path d="M 306 452 A 206 206 0 0 0 718 452" fill="none" stroke="white" stroke-width="46" stroke-linecap="round"/>
+    <line x1="512" y1="660" x2="512" y2="786" stroke="white" stroke-width="46" stroke-linecap="round"/>
+    <line x1="420" y1="800" x2="604" y2="800" stroke="white" stroke-width="46" stroke-linecap="round"/>
+    <circle cx="704" cy="246" r="44" fill="#FF5A4F"/>
+  </g>
+</svg>

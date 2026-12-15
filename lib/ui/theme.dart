@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-abstract final class ReVoiceColors {
+abstract final class RevoiceColors {
   static const Color seed = Color(0xFF26A69A);
   static const Color record = Color(0xFFE53935);
   static const Color meterGreen = Color(0xFF43A047);
@@ -10,8 +10,8 @@ abstract final class ReVoiceColors {
   static const Color gateClosed = Color(0xFFEF5350);
 }
 
-ThemeData buildReVoiceTheme(Brightness brightness) {
-  final scheme = ColorScheme.fromSeed(seedColor: ReVoiceColors.seed, brightness: brightness);
+ThemeData buildRevoiceTheme(Brightness brightness) {
+  final scheme = ColorScheme.fromSeed(seedColor: RevoiceColors.seed, brightness: brightness);
   return ThemeData(
     colorScheme: scheme,
     visualDensity: VisualDensity.standard,

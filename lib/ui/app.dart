@@ -3,21 +3,22 @@ import 'dart:ui' show AppExitResponse;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../app_info.dart';
 import 'app_scope.dart';
 import 'home_shell.dart';
 import 'theme.dart';
 
-class ReVoiceApp extends StatefulWidget {
-  const ReVoiceApp({super.key, required this.services, this.themeMode = ThemeMode.system});
+class RevoiceApp extends StatefulWidget {
+  const RevoiceApp({super.key, required this.services, this.themeMode = ThemeMode.system});
 
   final AppServices services;
   final ThemeMode themeMode;
 
   @override
-  State<ReVoiceApp> createState() => _ReVoiceAppState();
+  State<RevoiceApp> createState() => _RevoiceAppState();
 }
 
-class _ReVoiceAppState extends State<ReVoiceApp> {
+class _RevoiceAppState extends State<RevoiceApp> {
   late final AppLifecycleListener _lifecycle;
 
   @override
@@ -46,10 +47,10 @@ class _ReVoiceAppState extends State<ReVoiceApp> {
     return AppScope(
       services: widget.services,
       child: MaterialApp(
-        title: 'Re-Voice',
+        title: kAppName,
         debugShowCheckedModeBanner: false,
-        theme: buildReVoiceTheme(Brightness.light),
-        darkTheme: buildReVoiceTheme(Brightness.dark),
+        theme: buildRevoiceTheme(Brightness.light),
+        darkTheme: buildRevoiceTheme(Brightness.dark),
         themeMode: widget.themeMode,
         home: const HomeShell(),
       ),
@@ -65,9 +66,9 @@ class EngineErrorApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Re-Voice',
+      title: kAppName,
       debugShowCheckedModeBanner: false,
-      theme: buildReVoiceTheme(Brightness.dark),
+      theme: buildRevoiceTheme(Brightness.dark),
       home: Scaffold(
         body: Center(
           child: ConstrainedBox(
@@ -77,10 +78,10 @@ class EngineErrorApp extends StatelessWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.error_outline_rounded, size: 56, color: ReVoiceColors.record),
+                  const Icon(Icons.error_outline_rounded, size: 56, color: RevoiceColors.record),
                   const SizedBox(height: 16),
                   const Text(
-                    'Engine audio Re-Voice tidak dapat dijalankan',
+                    'Engine audio Revoice tidak dapat dijalankan',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
                   ),

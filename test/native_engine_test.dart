@@ -4,8 +4,8 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
-import 'package:re_voice/ffi/audio_bindings.dart';
-import 'package:re_voice/state/recordings_repository.dart';
+import 'package:revoice/ffi/audio_bindings.dart';
+import 'package:revoice/state/recordings_repository.dart';
 
 String? findEngineLibrary() {
   final fromEnv = Platform.environment['REVOICE_ENGINE_LIB'];

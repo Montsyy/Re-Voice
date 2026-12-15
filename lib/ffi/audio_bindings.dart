@@ -332,7 +332,7 @@ DynamicLibrary openEngineLibrary({String? overridePath}) {
     final bundled = File('${File(Platform.resolvedExecutable).parent.path}/lib/libaudio_engine.so');
     return DynamicLibrary.open(bundled.existsSync() ? bundled.path : 'libaudio_engine.so');
   }
-  throw UnsupportedError('Platform ${Platform.operatingSystem} tidak didukung oleh engine audio Re-Voice.');
+  throw UnsupportedError('Platform ${Platform.operatingSystem} tidak didukung oleh engine audio Revoice.');
 }
 
 final class _EngineBindings {

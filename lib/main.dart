@@ -13,5 +13,5 @@ void main() {
     runApp(EngineErrorApp(message: error.message));
     return;
   }
-  runApp(ReVoiceApp(services: AppServices.create(engine: engine)));
+  runApp(RevoiceApp(services: AppServices.create(engine: engine)));
 }

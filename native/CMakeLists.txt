@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.18)
 
-project(revoice_native VERSION 1.0.0 LANGUAGES C CXX)
+project(revoice_native VERSION 0.1.0 LANGUAGES C CXX)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(REVOICE_IS_TOP_LEVEL ON)

@@ -2,7 +2,7 @@
 
 Panduan arsitektur, standar kode DSP real-time, dan perintah build untuk aplikasi perekam suara lintas platform (Windows, Linux, Android) yang dikembangkan di lingkungan cloud/CI.
 
-Nama aplikasi: **Re-Voice**
+Nama aplikasi: **Revoice**
 
 ## 1. Ringkasan Arsitektur
 - **Frontend / UI:** Flutter (Dart) untuk Windows, Linux, dan Android.

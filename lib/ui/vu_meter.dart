@@ -81,7 +81,7 @@ class MeterBar extends StatelessWidget {
     final hot = active && peakDb >= -0.1;
     final readoutStyle = theme.textTheme.labelLarge?.copyWith(
       fontFeatures: kTabularFigures,
-      color: hot ? ReVoiceColors.meterRed : theme.colorScheme.onSurface,
+      color: hot ? RevoiceColors.meterRed : theme.colorScheme.onSurface,
     );
     return Semantics(
       label: 'Meter $label',
@@ -133,9 +133,9 @@ class MeterBarPainter extends CustomPainter {
   final Color holdColor;
 
   static const List<(double, double, Color)> zones = [
-    (-60, -18, ReVoiceColors.meterGreen),
-    (-18, -6, ReVoiceColors.meterYellow),
-    (-6, 0, ReVoiceColors.meterRed),
+    (-60, -18, RevoiceColors.meterGreen),
+    (-18, -6, RevoiceColors.meterYellow),
+    (-6, 0, RevoiceColors.meterRed),
   ];
 
   void _paintLevel(Canvas canvas, Size size, double db, double alpha, double top, double height) {
@@ -170,7 +170,7 @@ class MeterBarPainter extends CustomPainter {
       final x = meterPosition(holdDb) * size.width;
       canvas.drawRect(
         Rect.fromLTWH((x - 1.5).clamp(0.0, size.width - 2), 0, 2, size.height),
-        Paint()..color = holdDb >= -0.1 ? ReVoiceColors.meterRed : holdColor,
+        Paint()..color = holdDb >= -0.1 ? RevoiceColors.meterRed : holdColor,
       );
     }
   }
@@ -247,7 +247,7 @@ class ClipIndicator extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final color = clipped ? ReVoiceColors.meterRed : scheme.surfaceContainerHighest;
+    final color = clipped ? RevoiceColors.meterRed : scheme.surfaceContainerHighest;
     return Tooltip(
       message: clipped ? 'Klipping terdeteksi. Ketuk untuk reset.' : 'Tidak ada klipping',
       child: Semantics(
@@ -264,7 +264,7 @@ class ClipIndicator extends StatelessWidget {
               color: color,
               borderRadius: BorderRadius.circular(8),
               boxShadow: clipped
-                  ? [BoxShadow(color: ReVoiceColors.meterRed.withValues(alpha: 0.6), blurRadius: 10)]
+                  ? [BoxShadow(color: RevoiceColors.meterRed.withValues(alpha: 0.6), blurRadius: 10)]
                   : const [],
             ),
             child: Text(

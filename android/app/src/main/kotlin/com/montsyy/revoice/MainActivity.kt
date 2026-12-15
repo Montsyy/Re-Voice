@@ -26,7 +26,7 @@ class MainActivity : FlutterActivity() {
             "startRecordingService" -> {
                 RecordingService.start(
                     this,
-                    call.argument<String>("title") ?: "Re-Voice",
+                    call.argument<String>("title") ?: "Revoice",
                     call.argument<String>("text") ?: "",
                 )
                 result.success(true)
@@ -90,7 +90,7 @@ class MainActivity : FlutterActivity() {
     }
 
     companion object {
-        private const val CHANNEL = "re_voice/platform"
+        private const val CHANNEL = "revoice/platform"
         private const val REQUEST_RECORD_AUDIO = 4107
         private const val GRANTED = "granted"
         private const val DENIED = "denied"
