@@ -1,99 +1,119 @@
 package com.montsyy.revoice
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
-import android.provider.Settings
+import android.os.Build
+import android.os.Bundle
+import androidx.core.content.edit
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
-    private var pendingPermissionResult: MethodChannel.Result? = null
+    private var pendingMicResult: MethodChannel.Result? = null
+    private var pendingNotificationResult: MethodChannel.Result? = null
 
-    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-        super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler(::handle)
-    }
+    override fun provideFlutterEngine(context: Context): FlutterEngine = RevoiceHost.engine(context)
 
-    private fun handle(call: MethodCall, result: MethodChannel.Result) {
-        when (call.method) {
-            "micPermissionStatus" -> result.success(if (hasMicPermission()) GRANTED else DENIED)
-            "requestMicPermission" -> requestMicPermission(result)
-            "openAppSettings" -> result.success(openAppSettings())
-            "startRecordingService" -> {
-                RecordingService.start(
-                    this,
-                    call.argument<String>("title") ?: "Revoice",
-                    call.argument<String>("text") ?: "",
-                )
-                result.success(true)
-            }
-            "stopRecordingService" -> {
-                RecordingService.stop(this)
-                result.success(true)
-            }
-            else -> result.notImplemented()
+    override fun shouldDestroyEngineWithHost(): Boolean = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        RevoiceHost.attach(this)
+        if (savedInstanceState == null) {
+            handleLaunchIntent(intent)
         }
     }
 
-    private fun hasMicPermission(): Boolean =
-        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent)
+    }
 
-    private fun requestMicPermission(result: MethodChannel.Result) {
-        if (hasMicPermission()) {
+    private fun handleLaunchIntent(intent: Intent?) {
+        if (intent?.action == ACTION_RECORD) {
+            intent.action = Intent.ACTION_MAIN
+            RevoiceHost.dispatch(this, RevoiceHost.ACTION_RECORD)
+        }
+    }
+
+    fun requestMicPermission(result: MethodChannel.Result) {
+        if (RevoiceHost.hasPermission(this, Manifest.permission.RECORD_AUDIO)) {
             result.success(GRANTED)
             return
         }
-        if (pendingPermissionResult != null) {
-            result.error("busy", "Permintaan izin mikrofon sedang berlangsung", null)
+        if (pendingMicResult != null || pendingNotificationResult != null) {
+            result.error("busy", "Permintaan izin sedang berlangsung", null)
             return
         }
-        pendingPermissionResult = result
+        pendingMicResult = result
         requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_RECORD_AUDIO)
+    }
+
+    fun requestNotificationPermission(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            result.success(true)
+            return
+        }
+        if (RevoiceHost.hasPermission(this, Manifest.permission.POST_NOTIFICATIONS)) {
+            result.success(true)
+            return
+        }
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_NOTIFICATION_ASKED, false) || pendingMicResult != null || pendingNotificationResult != null) {
+            result.success(false)
+            return
+        }
+        prefs.edit { putBoolean(KEY_NOTIFICATION_ASKED, true) }
+        pendingNotificationResult = result
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != REQUEST_RECORD_AUDIO) {
-            return
-        }
-        val result = pendingPermissionResult ?: return
-        pendingPermissionResult = null
         val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
-        val status = when {
-            granted -> GRANTED
-            grantResults.isEmpty() -> DENIED
-            shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) -> DENIED
-            else -> PERMANENTLY_DENIED
+        when (requestCode) {
+            REQUEST_RECORD_AUDIO -> {
+                val result = pendingMicResult ?: return
+                pendingMicResult = null
+                val status = when {
+                    granted -> GRANTED
+                    grantResults.isEmpty() -> DENIED
+                    shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) -> DENIED
+                    else -> PERMANENTLY_DENIED
+                }
+                result.success(status)
+            }
+            REQUEST_NOTIFICATIONS -> {
+                val result = pendingNotificationResult ?: return
+                pendingNotificationResult = null
+                result.success(granted)
+            }
         }
-        result.success(status)
-    }
-
-    private fun openAppSettings(): Boolean = try {
-        startActivity(
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
-        true
-    } catch (error: Exception) {
-        false
     }
 
     override fun onDestroy() {
-        if (isFinishing) {
-            RecordingService.stop(this)
-        }
+        pendingMicResult?.success(
+            if (RevoiceHost.hasPermission(this, Manifest.permission.RECORD_AUDIO)) GRANTED else DENIED,
+        )
+        pendingMicResult = null
+        pendingNotificationResult?.success(false)
+        pendingNotificationResult = null
+        RevoiceHost.detach(this)
         super.onDestroy()
     }
 
     companion object {
-        private const val CHANNEL = "revoice/platform"
+        const val ACTION_RECORD = "com.montsyy.revoice.action.RECORD"
+        const val GRANTED = "granted"
+        const val DENIED = "denied"
+        const val PERMANENTLY_DENIED = "permanentlyDenied"
         private const val REQUEST_RECORD_AUDIO = 4107
-        private const val GRANTED = "granted"
-        private const val DENIED = "denied"
-        private const val PERMANENTLY_DENIED = "permanentlyDenied"
+        private const val REQUEST_NOTIFICATIONS = 4108
+        private const val PREFS = "revoice_platform"
+        private const val KEY_NOTIFICATION_ASKED = "notification_asked"
     }
 }

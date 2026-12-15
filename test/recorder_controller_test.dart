@@ -278,6 +278,52 @@ void main() {
     expect(h.controller.recordingSettings.sampleRate, 44100);
   });
 
+  test('aksi notifikasi menjeda, melanjutkan, dan menghentikan rekaman', () async {
+    h = Harness();
+    await h.controller.initialize();
+    expect(h.platform.notificationRequests, 1);
+    expect(await h.controller.startRecording(), isTrue);
+    await h.controller.handleLifecycleChange(AppLifecycleState.paused);
+    expect(h.controller.isRecording, isTrue);
+    h.platform.remote.add(RemoteAction.pause);
+    await pumpEventQueue();
+    expect(h.controller.isPaused, isTrue);
+    h.platform.remote.add(RemoteAction.pause);
+    h.platform.remote.add(RemoteAction.resume);
+    await pumpEventQueue();
+    expect(h.controller.isPaused, isFalse);
+    h.platform.remote.add(RemoteAction.stop);
+    await pumpEventQueue();
+    expect(h.controller.isRecording, isFalse);
+    expect(h.controller.isInputActive, isFalse);
+    expect(h.platform.serviceLog, [startsWith('start:'), 'pause', 'resume', 'stop']);
+    await h.controller.handleLifecycleChange(AppLifecycleState.resumed);
+    expect(h.controller.isInputActive, isTrue);
+  });
+
+  test('aksi rekam dari widget yang tertunda dijalankan setelah inisialisasi', () async {
+    h = Harness();
+    h.platform.pendingAction = RemoteAction.record;
+    await h.controller.initialize();
+    expect(h.controller.isRecording, isTrue);
+    h.platform.remote.add(RemoteAction.record);
+    await pumpEventQueue();
+    expect(h.platform.serviceLog.where((e) => e.startsWith('start:')), hasLength(1));
+  });
+
+  test('format sampel dipakai saat merekam tanpa me-restart input', () async {
+    h = Harness();
+    await h.controller.initialize();
+    final starts = h.engine.startCalls;
+    await h.controller.updateRecordingSettings(
+      h.controller.recordingSettings.copyWith(sampleFormat: SampleFormat.pcm24),
+    );
+    expect(h.engine.startCalls, starts);
+    expect(h.store.recording!.sampleFormat, SampleFormat.pcm24);
+    await h.controller.startRecording();
+    expect(h.engine.lastFormat, SampleFormat.pcm24);
+  });
+
   test('poll memperbarui meter, waveform, dan klipping', () async {
     h = Harness();
     await h.controller.initialize();

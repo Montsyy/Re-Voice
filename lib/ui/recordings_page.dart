@@ -2,8 +2,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../ffi/audio_bindings.dart';
+import '../state/audio_export.dart';
 import '../state/recordings_repository.dart';
 import 'app_scope.dart';
+import 'export_dialog.dart';
 import 'formatters.dart';
 import 'theme.dart';
 
@@ -84,29 +86,89 @@ class _RecordingsPageState extends State<RecordingsPage> {
   }
 
   Future<void> _handle(RecordingAction action, RecordingInfo item, Rect? origin) async {
-    final services = _services!;
     switch (action) {
       case RecordingAction.play:
         _play(item);
       case RecordingAction.rename:
         await _rename(item);
       case RecordingAction.share:
-        try {
-          await services.fileActions.share(item.path, origin: origin);
-        } on Object catch (error) {
-          _toast('Gagal membagikan rekaman: $error', error: true);
-        }
+        await _share(item, origin);
       case RecordingAction.export:
-        try {
-          final target = await services.fileActions.export(item.path);
-          if (target != null) {
-            _toast('Diekspor ke $target');
-          }
-        } on Object catch (error) {
-          _toast('Gagal mengekspor rekaman: $error', error: true);
-        }
+        await _export(item);
       case RecordingAction.delete:
         await _delete(item);
+    }
+  }
+
+  Future<ExportOptions?> _askOptions(RecordingInfo item, {required String title, required String confirm}) async {
+    final services = _services!;
+    final options = await showDialog<ExportOptions>(
+      context: context,
+      builder: (context) => ExportOptionsDialog(
+        title: title,
+        confirmLabel: confirm,
+        item: item,
+        initial: services.lastExportOptions,
+        canConvert: services.exporter.canConvert,
+      ),
+    );
+    if (options != null) {
+      services.lastExportOptions = options;
+    }
+    return options;
+  }
+
+  Future<void> _share(RecordingInfo item, Rect? origin) async {
+    final services = _services!;
+    final options = await _askOptions(item, title: 'Bagikan sebagai', confirm: 'Bagikan');
+    if (options == null || !mounted) {
+      return;
+    }
+    try {
+      final String path;
+      if (services.exporter.needsConversion(item, options)) {
+        final directory = await services.exportCacheDirectory();
+        if (!mounted) {
+          return;
+        }
+        path = await runWithProgress(
+          context,
+          'Mengonversi ke ${options.format.label}...',
+          () => services.exporter.exportToTemporary(item, options, directory),
+        );
+      } else {
+        path = item.path;
+      }
+      await services.fileActions.share(path, mimeType: options.format.mimeType, origin: origin);
+    } on Object catch (error) {
+      _toast('Gagal membagikan rekaman: $error', error: true);
+    }
+  }
+
+  Future<void> _export(RecordingInfo item) async {
+    final services = _services!;
+    final options = await _askOptions(item, title: 'Ekspor sebagai', confirm: 'Pilih lokasi...');
+    if (options == null || !mounted) {
+      return;
+    }
+    try {
+      final target = await services.fileActions.pickExportTarget(
+        AudioExporter.targetName(item, options.format),
+        options.format,
+      );
+      if (target == null || !mounted) {
+        return;
+      }
+      await runWithProgress(
+        context,
+        services.exporter.needsConversion(item, options)
+            ? 'Mengonversi ke ${options.format.label}...'
+            : 'Menyalin rekaman...',
+        () => services.exporter.exportTo(item, options, target),
+      );
+      _toast('Diekspor ke $target');
+    } on Object catch (error) {
+      _toast('Gagal mengekspor rekaman: $error', error: true);
     }
   }
 
@@ -365,7 +427,7 @@ class RecordingTile extends StatelessWidget {
                   if (canShare)
                     const PopupMenuItem(
                       value: RecordingAction.share,
-                      child: ListTile(leading: Icon(Icons.share_rounded), title: Text('Bagikan')),
+                      child: ListTile(leading: Icon(Icons.share_rounded), title: Text('Bagikan...')),
                     ),
                   if (canExport)
                     const PopupMenuItem(

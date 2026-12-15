@@ -19,6 +19,9 @@ option(REVOICE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
 set(REVOICE_MINIAUDIO_REPOSITORY "https://github.com/mackron/miniaudio.git" CACHE STRING "miniaudio git repository")
 set(REVOICE_MINIAUDIO_TAG "0.11.26" CACHE STRING "miniaudio git tag")
+set(REVOICE_OGG_TAG "v1.3.6" CACHE STRING "libogg git tag")
+set(REVOICE_OPUS_TAG "v1.5.2" CACHE STRING "libopus git tag")
+set(REVOICE_FLAC_TAG "1.5.0" CACHE STRING "libFLAC git tag")
 
 if(REVOICE_IS_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Build type" FORCE)
@@ -40,6 +43,60 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(miniaudio)
 
+if(POLICY CMP0169)
+  cmake_policy(SET CMP0169 OLD)
+endif()
+
+function(revoice_add_codec name repository tag)
+  FetchContent_Declare(
+    ${name}
+    GIT_REPOSITORY "${repository}"
+    GIT_TAG "${tag}"
+    GIT_SHALLOW TRUE
+    GIT_PROGRESS FALSE
+  )
+  FetchContent_GetProperties(${name})
+  if(NOT ${name}_POPULATED)
+    FetchContent_Populate(${name})
+  endif()
+  set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+  set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+  set(BUILD_SHARED_LIBS OFF)
+  set(BUILD_TESTING OFF)
+  set(CMAKE_C_VISIBILITY_PRESET hidden)
+  set(INSTALL_DOCS OFF)
+  set(INSTALL_PKG_CONFIG_MODULE OFF)
+  set(INSTALL_CMAKE_PACKAGE_MODULE OFF)
+  set(OPUS_BUILD_PROGRAMS OFF)
+  set(OPUS_BUILD_TESTING OFF)
+  set(OPUS_BUILD_SHARED_LIBRARY OFF)
+  set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF)
+  set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF)
+  set(OPUS_FORTIFY_SOURCE OFF)
+  set(OPUS_STACK_PROTECTOR OFF)
+  set(BUILD_CXXLIBS OFF)
+  set(BUILD_PROGRAMS OFF)
+  set(BUILD_EXAMPLES OFF)
+  set(BUILD_DOCS OFF)
+  set(BUILD_UTILS OFF)
+  set(INSTALL_MANPAGES OFF)
+  set(INSTALL_PKGCONFIG_MODULES OFF)
+  set(INSTALL_CMAKE_CONFIG_MODULE OFF)
+  set(WITH_OGG OFF)
+  set(WITH_FORTIFY_SOURCE OFF)
+  set(WITH_STACK_PROTECTOR OFF)
+  set(ENABLE_MULTITHREADING OFF)
+  add_subdirectory("${${name}_SOURCE_DIR}" "${${name}_BINARY_DIR}" EXCLUDE_FROM_ALL)
+endfunction()
+
+revoice_add_codec(ogg "https://github.com/xiph/ogg.git" "${REVOICE_OGG_TAG}")
+revoice_add_codec(opus "https://github.com/xiph/opus.git" "${REVOICE_OPUS_TAG}")
+revoice_add_codec(flac "https://github.com/xiph/flac.git" "${REVOICE_FLAC_TAG}")
+
+if(ANDROID AND NOT HAVE_FSEEKO)
+  target_compile_definitions(FLAC PRIVATE HAVE_FSEEKO=1)
+endif()
+
 find_package(Threads REQUIRED)
 
 add_library(revoice_miniaudio STATIC "${miniaudio_SOURCE_DIR}/miniaudio.c")
@@ -47,7 +104,6 @@ target_include_directories(revoice_miniaudio SYSTEM PUBLIC "${miniaudio_SOURCE_D
 target_compile_definitions(revoice_miniaudio
   PUBLIC
     MA_NO_ENCODING
-    MA_NO_FLAC
     MA_NO_MP3
     MA_NO_GENERATION
     MA_NO_RESOURCE_MANAGER
@@ -87,8 +143,8 @@ if(MSVC)
   target_compile_definitions(revoice_core PUBLIC _CRT_SECURE_NO_WARNINGS)
 endif()
 
-add_library(audio_engine SHARED src/audio_engine.cpp src/audio_player.cpp)
-target_link_libraries(audio_engine PRIVATE revoice_core revoice_miniaudio)
+add_library(audio_engine SHARED src/audio_engine.cpp src/audio_player.cpp src/audio_export.cpp)
+target_link_libraries(audio_engine PRIVATE revoice_core revoice_miniaudio Ogg::ogg Opus::opus FLAC::FLAC)
 target_compile_definitions(audio_engine PRIVATE REVOICE_ENGINE_EXPORTS)
 target_compile_options(audio_engine PRIVATE ${REVOICE_WARNING_FLAGS})
 set_target_properties(audio_engine PROPERTIES CXX_EXTENSIONS OFF)
@@ -110,7 +166,7 @@ if(REVOICE_BUILD_TESTS)
   add_test(NAME test_dsp COMMAND test_dsp)
 
   add_executable(test_engine tests/test_engine.cpp)
-  target_link_libraries(test_engine PRIVATE audio_engine Threads::Threads)
+  target_link_libraries(test_engine PRIVATE audio_engine Ogg::ogg Opus::opus FLAC::FLAC Threads::Threads)
   target_include_directories(test_engine PRIVATE include)
   target_compile_options(test_engine PRIVATE ${REVOICE_WARNING_FLAGS})
   if(WIN32)

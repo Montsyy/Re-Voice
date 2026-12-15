@@ -2,6 +2,22 @@
 
 Semua perubahan penting pada Revoice dicatat di sini. Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/) dan penomoran versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
+## [0.2.0] - 2026-12-15
+
+### Ditambahkan
+- Pilihan format rekaman di Pengaturan: WAV 16-bit, 24-bit, atau 32-bit float.
+- Ekspor dan bagikan dalam format WAV 16/24-bit/float, FLAC, atau Opus (64 sampai 192 kbps) dengan perkiraan ukuran file. Konversi dilakukan engine native (libFLAC, libopus, libogg) di isolate terpisah.
+- Android: tombol Jeda/Lanjut dan Stop di notifikasi rekaman, beserta durasi berjalan.
+- Android: widget layar utama untuk mulai, jeda, dan hentikan rekaman.
+- Android: permintaan izin notifikasi (Android 13+).
+
+### Diperbaiki
+- Android: rekaman tidak lagi menjadi hening ketika aplikasi ditutup dengan tombol Kembali atau di-swipe dari daftar Terbaru. Flutter engine kini di-cache, foreground service tidak dihentikan saat Activity ditutup, dan partial wake lock dipegang selama merekam.
+- Android: `startForeground` dengan tipe mikrofon hanya dipanggil di Android 11+, sesuai ketersediaan konstanta API.
+
+### Teknis
+- C ABI naik ke versi 2 dengan fungsi `rv_export_audio`.
+
 ## [0.1.0] - 2026-12-15
 
 Rilis pertama.

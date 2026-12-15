@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:revoice/ffi/audio_bindings.dart';
+import 'package:revoice/state/audio_export.dart';
 import 'package:revoice/state/platform_bridge.dart';
 import 'package:revoice/state/recordings_repository.dart';
 import 'package:revoice/state/settings_store.dart';
@@ -13,7 +14,7 @@ import 'package:revoice/ui/app_scope.dart';
 import 'support/fakes.dart';
 
 class TestEnv {
-  TestEnv._(this.root, this.recordingsDir, this.engine, this.platform, this.fileActions, this.services);
+  TestEnv._(this.root, this.recordingsDir, this.engine, this.platform, this.fileActions, this.converter, this.services);
 
   factory TestEnv.create({MicPermissionStatus permission = MicPermissionStatus.granted}) {
     final root = Directory.systemTemp.createTempSync('revoice_widget_');
@@ -21,15 +22,19 @@ class TestEnv {
     final engine = FakeAudioEngine();
     final platform = FakePlatformBridge(status: permission, requestResult: permission);
     final fileActions = FakeFileActions();
+    final converter = FakeAudioConverter();
+    final cache = Directory(p.join(root.path, 'cache'));
     final services = AppServices.create(
       engine: engine,
       settingsStore: MemorySettingsStore(),
       repository: RecordingsRepository(resolveDirectory: () async => recordingsDir),
       platform: platform,
       fileActions: fileActions,
+      converter: converter,
+      exportCacheDirectory: () async => cache,
       now: () => DateTime(2026, 12, 15, 8, 0, 0),
     );
-    return TestEnv._(root, recordingsDir, engine, platform, fileActions, services);
+    return TestEnv._(root, recordingsDir, engine, platform, fileActions, converter, services);
   }
 
   final Directory root;
@@ -37,6 +42,7 @@ class TestEnv {
   final FakeAudioEngine engine;
   final FakePlatformBridge platform;
   final FakeFileActions fileActions;
+  final FakeAudioConverter converter;
   final AppServices services;
 
   Future<void> pumpApp(WidgetTester tester, {Size size = const Size(1400, 2000)}) async {
@@ -184,9 +190,51 @@ void main() {
     await tester.tap(find.byKey(const Key('menu-Rapat Mingguan.wav')));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('Bagikan'));
+    await tester.tap(find.text('Bagikan...'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Bagikan sebagai'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('confirm-export')));
     await settleIo(tester);
     expect(env.fileActions.shared.single, endsWith('Rapat Mingguan.wav'));
+    expect(env.fileActions.sharedMimeTypes.single, 'audio/wav');
+    expect(env.converter.calls, isEmpty);
+
+    await tester.tap(find.byKey(const Key('menu-Rapat Mingguan.wav')));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Bagikan...'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byKey(const Key('export-format-opus')));
+    await tester.pump();
+    expect(find.byKey(const Key('opus-bitrate')), findsOneWidget);
+    await tester.tap(find.text('64'));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('confirm-export')));
+    await settleIo(tester);
+    expect(env.converter.calls.single.formatCode, ExportFormat.opus.code);
+    expect(env.converter.calls.single.option, 64);
+    expect(env.fileActions.shared.last, endsWith('Rapat Mingguan.opus'));
+    expect(env.fileActions.sharedMimeTypes.last, 'audio/ogg');
+    expect(find.byKey(const Key('export-progress')), findsNothing);
+
+    env.fileActions.exportDirectory = env.root.path;
+    await tester.tap(find.byKey(const Key('menu-Rapat Mingguan.wav')));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Ekspor...'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Ekspor sebagai'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('export-format-flac')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('confirm-export')));
+    await settleIo(tester);
+    expect(env.fileActions.exportRequests.single, 'Rapat Mingguan.flac');
+    expect(env.converter.calls.last.formatCode, ExportFormat.flac.code);
+    expect(env.converter.calls.last.option, 16);
+    expect(File(p.join(env.root.path, 'Rapat Mingguan.flac')).existsSync(), isTrue);
 
     await tester.tap(find.byKey(const Key('menu-Rapat Mingguan.wav')));
     await tester.pump(const Duration(milliseconds: 300));

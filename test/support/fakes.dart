@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' show Rect;
 
+import 'package:path/path.dart' as p;
 import 'package:revoice/ffi/audio_bindings.dart';
+import 'package:revoice/state/audio_export.dart';
 import 'package:revoice/state/file_actions.dart';
 import 'package:revoice/state/platform_bridge.dart';
 
@@ -294,7 +297,31 @@ class FakePlatformBridge implements PlatformBridge {
   MicPermissionStatus requestResult;
   int requests = 0;
   int settingsOpened = 0;
+  int notificationRequests = 0;
+  RemoteAction? pendingAction;
   final List<String> serviceLog = [];
+  final StreamController<RemoteAction> remote = StreamController<RemoteAction>.broadcast(sync: true);
+
+  @override
+  Stream<RemoteAction> get remoteActions => remote.stream;
+
+  @override
+  Future<RemoteAction?> takePendingRemoteAction() async {
+    final action = pendingAction;
+    pendingAction = null;
+    return action;
+  }
+
+  @override
+  Future<bool> requestNotificationPermission() async {
+    notificationRequests++;
+    return true;
+  }
+
+  @override
+  Future<void> updateRecordingService({required bool paused, required Duration elapsed}) async {
+    serviceLog.add(paused ? 'pause' : 'resume');
+  }
 
   @override
   Future<MicPermissionStatus> micPermissionStatus() async => status;
@@ -335,22 +362,44 @@ class FakeFileActions implements FileActions {
   @override
   final bool canOpenFolder;
   final List<String> shared = [];
-  final List<String> exported = [];
+  final List<String> sharedMimeTypes = [];
+  final List<String> exportRequests = [];
+  String? exportDirectory;
   final List<String> opened = [];
 
   @override
-  Future<void> share(String path, {Rect? origin}) async => shared.add(path);
+  Future<void> share(String path, {required String mimeType, Rect? origin}) async {
+    shared.add(path);
+    sharedMimeTypes.add(mimeType);
+  }
 
   @override
-  Future<String?> export(String path) async {
-    exported.add(path);
-    return '$path.copy';
+  Future<String?> pickExportTarget(String suggestedName, ExportFormat format) async {
+    exportRequests.add(suggestedName);
+    final directory = exportDirectory;
+    return directory == null ? null : p.join(directory, suggestedName);
   }
 
   @override
   Future<bool> openFolder(String directory) async {
     opened.add(directory);
     return true;
+  }
+}
+
+class FakeAudioConverter implements AudioConverter {
+  FakeAudioConverter({this.result = 0});
+
+  int result;
+  final List<({String source, String target, int formatCode, int option})> calls = [];
+
+  @override
+  Future<int> convert({required String source, required String target, required int formatCode, required int option}) async {
+    calls.add((source: source, target: target, formatCode: formatCode, option: option));
+    if (result == 0) {
+      await File(target).writeAsBytes(List<int>.filled(16, formatCode));
+    }
+    return result;
   }
 }
 

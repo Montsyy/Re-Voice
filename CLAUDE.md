@@ -35,9 +35,12 @@ File pendukung tambahan:
 - `native/src/dsp_common.h`: konversi dB, `LinearSmoother`, `BypassFader`, `ScopedNoDenormals`.
 - `native/src/spsc_ring_buffer.h`: ring buffer lock-free single-producer single-consumer.
 - `native/src/wav_writer.cpp`: penulis WAV (PCM 16-bit dengan dither TPDF, 24-bit, float 32-bit).
-- `native/src/audio_player.cpp`: pemutar WAV untuk daftar rekaman.
+- `native/src/audio_player.cpp`: pemutar WAV dan FLAC untuk daftar rekaman.
+- `native/src/audio_export.cpp`: konversi offline ke WAV 16/24/float, FLAC (libFLAC), dan Opus dalam Ogg (libopus, libogg) lewat `rv_export_audio`.
+- `native/src/file_util.h`, `native/src/decoder_util.h`: buka file dan decoder miniaudio dengan path UTF-8 (wide path di Windows).
 - `native/tests/test_engine.cpp`: test C ABI end-to-end memakai backend null miniaudio.
-- `android/app/src/main/kotlin/com/montsyy/revoice/`: izin `RECORD_AUDIO` dan foreground service mikrofon.
+- `android/app/src/main/kotlin/com/montsyy/revoice/`: `RevoiceHost` (FlutterEngine yang di-cache dan MethodChannel `revoice/platform`), `MainActivity` (izin mikrofon dan notifikasi), `RecordingService` (foreground service mikrofon, wake lock, notifikasi dengan aksi), `RecordingActionReceiver` (aksi Jeda/Lanjut/Stop ke Dart), dan `RecorderWidget` (widget layar utama).
+- `lib/state/audio_export.dart`: format ekspor, perkiraan ukuran, dan konversi lewat `Isolate.run`.
 
 ### Urutan Signal Chain
 `Mic Input -> [ON/OFF] Gain -> [ON/OFF] Noise Gate -> [ON/OFF] Compressor -> WAV File Writer & Real-time Visualizer`
@@ -99,3 +102,5 @@ Catatan:
 - Build Linux dan Windows memanggil `add_subdirectory(../native)` dari `linux/CMakeLists.txt` dan `windows/CMakeLists.txt` lalu menyalin library engine ke bundle.
 - Build Android memakai `externalNativeBuild` di `android/app/build.gradle.kts` (CMake 3.22.1, NDK sesuai `flutter.ndkVersion`, `ANDROID_STL=c++_static`).
 - miniaudio diambil lewat FetchContent (git, tag `0.11.26`). Untuk build offline, arahkan `-DFETCHCONTENT_SOURCE_DIR_MINIAUDIO=<path>` ke salinan lokal.
+- libogg, libopus, dan libFLAC juga diambil lewat FetchContent (`REVOICE_OGG_TAG`, `REVOICE_OPUS_TAG`, `REVOICE_FLAC_TAG`) dan dibangun statis dengan `EXCLUDE_FROM_ALL`; override offline lewat `FETCHCONTENT_SOURCE_DIR_OGG`, `_OPUS`, `_FLAC`.
+- Di Android, perekaman di latar belakang bergantung pada FlutterEngine yang di-cache (`RevoiceHost`): jangan hentikan `RecordingService` dari `onDestroy` Activity atau `onTaskRemoved`. Dart menangguhkan input mic setelah stop bila aplikasi tidak di latar depan.

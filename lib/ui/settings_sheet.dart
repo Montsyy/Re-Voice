@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../ffi/audio_bindings.dart';
 import '../state/recording_settings.dart';
 import 'app_scope.dart';
 import 'formatters.dart';
@@ -117,12 +118,26 @@ class RecordingSettingsSheet extends StatelessWidget {
                     : (selection) => recorder.updateRecordingSettings(settings.copyWith(channels: selection.first)),
               ),
               const SizedBox(height: 20),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.audio_file_outlined),
-                title: const Text('Format file'),
-                subtitle: const Text('${RecordingSettings.formatLabel} (dengan dithering TPDF)'),
+              Text('Format file rekaman', style: theme.textTheme.titleSmall),
+              const SizedBox(height: 8),
+              SegmentedButton<SampleFormat>(
+                key: const Key('format-selector'),
+                segments: [
+                  for (final format in SampleFormat.values)
+                    ButtonSegment<SampleFormat>(value: format, label: Text(format.shortLabel)),
+                ],
+                selected: {settings.sampleFormat},
+                onSelectionChanged: locked
+                    ? null
+                    : (selection) =>
+                        recorder.updateRecordingSettings(settings.copyWith(sampleFormat: selection.first)),
               ),
+              const SizedBox(height: 6),
+              Text(
+                '${settings.sampleFormat.label}. ${settings.sampleFormat.description}',
+                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 12),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.graphic_eq_rounded),
