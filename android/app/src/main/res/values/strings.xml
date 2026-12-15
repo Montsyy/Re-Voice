@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Revoice</string>
+    <string name="widget_label">Perekam Revoice</string>
+    <string name="widget_description">Mulai, jeda, dan hentikan rekaman dari layar utama</string>
+    <string name="widget_status_idle">Siap merekam</string>
+    <string name="widget_status_recording">Sedang merekam</string>
+    <string name="widget_status_paused">Rekaman dijeda</string>
+    <string name="widget_record">Mulai merekam</string>
+    <string name="widget_pause">Jeda rekaman</string>
+    <string name="widget_stop">Hentikan rekaman</string>
+</resources>

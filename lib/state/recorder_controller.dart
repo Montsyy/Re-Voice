@@ -64,6 +64,7 @@ class RecorderController extends ChangeNotifier {
   bool _busy = false;
   bool _inputWanted = true;
   bool _suspended = false;
+  bool _foreground = true;
   bool _handlingFault = false;
   bool _droppedWarned = false;
   bool _effectsDirty = false;
@@ -80,6 +81,7 @@ class RecorderController extends ChangeNotifier {
   Duration? _deviceLostSince;
   Timer? _saveTimer;
   Future<bool>? _pendingStart;
+  StreamSubscription<RemoteAction>? _remoteActions;
 
   Stream<RecorderEvent> get events => _events.stream;
   bool get isInitialized => _initialized;
@@ -119,8 +121,43 @@ class RecorderController extends ChangeNotifier {
     _devices = _engine.refreshDevices();
     _initialized = true;
     _notify();
+    _remoteActions = _platform.remoteActions.listen((action) => unawaited(handleRemoteAction(action)));
     if (_inputWanted) {
       await startInput();
+    }
+    final pending = await _platform.takePendingRemoteAction();
+    if (pending != null) {
+      await handleRemoteAction(pending);
+    }
+    if (_permission == MicPermissionStatus.granted && !_disposed) {
+      unawaited(_platform.requestNotificationPermission());
+    }
+  }
+
+  Future<void> handleRemoteAction(RemoteAction action) async {
+    if (!_initialized || _disposed) {
+      return;
+    }
+    switch (action) {
+      case RemoteAction.record:
+        if (!isRecording) {
+          await startRecording();
+        }
+      case RemoteAction.pause:
+        if (isRecording && !isPaused) {
+          togglePause();
+        }
+      case RemoteAction.resume:
+        if (isPaused) {
+          togglePause();
+        }
+      case RemoteAction.stop:
+        if (isRecording) {
+          await stopRecording();
+        }
+        if (!_foreground) {
+          _suspendInput();
+        }
     }
   }
 
@@ -248,7 +285,7 @@ class RecorderController extends ChangeNotifier {
         _emit(RecorderEventKind.error, 'Folder rekaman tidak dapat disiapkan: $error');
         return false;
       }
-      final result = _engine.startRecording(path, format: RecordingSettings.sampleFormat);
+      final result = _engine.startRecording(path, format: _recordingSettings.sampleFormat);
       if (result != EngineResult.ok) {
         _engineState = _engine.snapshot().state;
         _emit(RecorderEventKind.error, describeEngineError(result));
@@ -274,6 +311,7 @@ class RecorderController extends ChangeNotifier {
     final result = _engine.setRecordingPaused(pause);
     if (result == EngineResult.ok) {
       _engineState = pause ? EngineState.paused : EngineState.recording;
+      unawaited(_platform.updateRecordingService(paused: pause, elapsed: _engine.snapshot().recordedDuration));
     } else {
       _emit(RecorderEventKind.error, describeEngineError(result));
     }
@@ -374,10 +412,11 @@ class RecorderController extends ChangeNotifier {
     if (isRecording || _busy || next == _recordingSettings) {
       return;
     }
+    final restart = !next.sameInputAs(_recordingSettings);
     _recordingSettings = next;
     unawaited(_store.saveRecording(next));
     _notify();
-    if (!isInputActive) {
+    if (!restart || !isInputActive) {
       return;
     }
     _setBusy(true);
@@ -489,15 +528,12 @@ class RecorderController extends ChangeNotifier {
     switch (state) {
       case AppLifecycleState.hidden:
       case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+        _foreground = false;
         await _flushEffects();
-        if (!isRecording && isInputActive && !_busy && _pendingStart == null) {
-          _suspended = true;
-          _engine.stop();
-          _engineState = EngineState.idle;
-          meters.value = MeterState.silent;
-          _notify();
-        }
+        _suspendInput();
       case AppLifecycleState.resumed:
+        _foreground = true;
         final retryPermission = _permission != MicPermissionStatus.granted;
         if ((_suspended || retryPermission) && _inputWanted && !isInputActive) {
           _suspended = false;
@@ -505,9 +541,19 @@ class RecorderController extends ChangeNotifier {
         }
         _suspended = false;
       case AppLifecycleState.inactive:
-      case AppLifecycleState.detached:
         break;
     }
+  }
+
+  void _suspendInput() {
+    if (isRecording || !isInputActive || _busy || _pendingStart != null) {
+      return;
+    }
+    _suspended = true;
+    _engine.stop();
+    _engineState = EngineState.idle;
+    meters.value = MeterState.silent;
+    _notify();
   }
 
   Future<void> shutdown() async {
@@ -544,6 +590,7 @@ class RecorderController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _saveTimer?.cancel();
+    unawaited(_remoteActions?.cancel());
     if (_effectsDirty) {
       _effectsDirty = false;
       unawaited(_store.saveEffects(_effects));

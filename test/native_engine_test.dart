@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:revoice/ffi/audio_bindings.dart';
+import 'package:revoice/state/audio_export.dart';
 import 'package:revoice/state/recordings_repository.dart';
 
 String? findEngineLibrary() {
@@ -37,6 +38,67 @@ double peakOf(Float32List samples, int from) {
 void main() {
   final library = findEngineLibrary();
   final skip = library == null ? 'Library native belum dibangun (cmake --build build/native).' : false;
+
+  group('Ekspor audio (FFI)', skip: skip, () {
+    late Directory temp;
+
+    setUp(() => temp = Directory.systemTemp.createTempSync('revoice_ffi_export_'));
+    tearDown(() => temp.deleteSync(recursive: true));
+
+    test('mengonversi WAV ke FLAC, Opus, dan WAV 24-bit lewat isolate', () async {
+      final source = p.join(temp.path, 'sumber.wav');
+      final samples = Int16List(48000);
+      for (var i = 0; i < samples.length; i++) {
+        samples[i] = (math.sin(2 * math.pi * 440 * i / 48000) * 12000).round();
+      }
+      final header = ByteData(44)
+        ..setUint32(0, 0x46464952, Endian.little)
+        ..setUint32(4, 36 + samples.lengthInBytes, Endian.little)
+        ..setUint32(8, 0x45564157, Endian.little)
+        ..setUint32(12, 0x20746d66, Endian.little)
+        ..setUint32(16, 16, Endian.little)
+        ..setUint16(20, 1, Endian.little)
+        ..setUint16(22, 1, Endian.little)
+        ..setUint32(24, 48000, Endian.little)
+        ..setUint32(28, 96000, Endian.little)
+        ..setUint16(32, 2, Endian.little)
+        ..setUint16(34, 16, Endian.little)
+        ..setUint32(36, 0x61746164, Endian.little)
+        ..setUint32(40, samples.lengthInBytes, Endian.little);
+      File(source).writeAsBytesSync([...header.buffer.asUint8List(), ...samples.buffer.asUint8List()]);
+      final file = File(source);
+      final item = RecordingInfo(
+        path: source,
+        sizeBytes: file.lengthSync(),
+        modified: file.lastModifiedSync(),
+        wav: await readWavInfo(file),
+      );
+      final exporter = AudioExporter(NativeAudioConverter(library!));
+
+      final flac = p.join(temp.path, 'hasil.flac');
+      await exporter.exportTo(item, const ExportOptions(format: ExportFormat.flac), flac);
+      final flacBytes = File(flac).readAsBytesSync();
+      expect(String.fromCharCodes(flacBytes.sublist(0, 4)), 'fLaC');
+      expect(flacBytes.length, lessThan(file.lengthSync()));
+
+      final opus = p.join(temp.path, 'hasil.opus');
+      await exporter.exportTo(item, const ExportOptions(format: ExportFormat.opus, opusBitrateKbps: 64), opus);
+      final opusBytes = File(opus).readAsBytesSync();
+      expect(String.fromCharCodes(opusBytes.sublist(0, 4)), 'OggS');
+      expect(opusBytes.length, lessThan(file.lengthSync() ~/ 8));
+
+      final wav24 = p.join(temp.path, 'hasil.wav');
+      await exporter.exportTo(item, const ExportOptions(format: ExportFormat.wav24), wav24);
+      final info = await readWavInfo(File(wav24));
+      expect(info!.bitsPerSample, 24);
+      expect(info.frames, 48000);
+
+      expect(
+        () => exporter.exportTo(item, const ExportOptions(format: ExportFormat.flac), p.join(temp.path, 'x', 'y.flac')),
+        throwsA(isA<ExportException>()),
+      );
+    });
+  });
 
   group('NativeAudioEngine (FFI, backend null)', skip: skip, () {
     late NativeAudioEngine engine;

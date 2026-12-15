@@ -2,7 +2,7 @@
 
 # Revoice
 
-Versi terbaru: **0.1.0** (lihat [CHANGELOG.md](CHANGELOG.md)).
+Versi terbaru: **0.2.0** (lihat [CHANGELOG.md](CHANGELOG.md)).
 
 Perekam suara lintas platform (Windows, Linux, Android) dengan pemrosesan audio real-time. UI dibangun dengan Flutter, sedangkan engine audio dan DSP ditulis dalam C++17 di atas [miniaudio](https://miniaud.io) dan dipanggil lewat `dart:ffi`.
 
@@ -13,11 +13,14 @@ Perekam suara lintas platform (Windows, Linux, Android) dengan pemrosesan audio 
   - **Noise Gate:** Threshold -80..0 dB, Attack 1..100 ms, Hold 10..500 ms, Release 10..1000 ms, indikator Terbuka/Tertutup.
   - **Compressor:** Threshold -60..0 dB, Ratio 1:1..20:1, Attack 1..100 ms, Release 10..1000 ms, Makeup 0..+24 dB, meter Gain Reduction.
   - Setiap efek punya switch ON/OFF independen dengan crossfade 10 ms sehingga tidak ada pop/klik saat diubah di tengah rekaman. Saat OFF, sinyal lewat tanpa perubahan (bit-exact).
-- **Perekaman:** Record, Pause/Resume, Stop dengan penghitung durasi real-time. Output WAV 16-bit PCM (dengan dither TPDF), 44.1 kHz atau 48 kHz, mono atau stereo.
+- **Perekaman:** Record, Pause/Resume, Stop dengan penghitung durasi real-time. Output WAV 16-bit PCM (dengan dither TPDF), 24-bit PCM, atau 32-bit float (dipilih di Pengaturan), 44.1 kHz atau 48 kHz, mono atau stereo.
 - **Visualisasi:** meter Peak/RMS dalam dBFS untuk input dan output, peak hold, indikator klipping merah (ketuk untuk reset), dan waveform live.
 - **Panel efek:** kartu terpisah per efek, slider otomatis redup dan nonaktif saat switch OFF, preset (Netral, Vokal/Podcast, Ruang Bising, Musik Akustik).
 - **Manajemen rekaman:** daftar rekaman dengan pemutar (seek), ganti nama, hapus, bagikan (Android, Windows), dan ekspor lewat dialog simpan (Windows, Linux).
-- **Izin mikrofon:** diminta otomatis di Android (`RECORD_AUDIO`), dengan arahan ke Pengaturan bila ditolak permanen. Selama merekam, Android menjalankan foreground service bertipe mikrofon agar rekaman tetap berjalan saat layar mati atau aplikasi di latar belakang.
+- **Format ekspor dan bagikan:** WAV 16-bit, WAV 24-bit, WAV 32-bit float, FLAC (lossless, 16 atau 24-bit mengikuti sumber), atau Opus dalam kontainer Ogg (64/96/128/192 kbps) untuk file jauh lebih kecil. Dialog menampilkan perkiraan ukuran; konversi berjalan di isolate terpisah di engine native (libFLAC, libopus, libogg).
+- **Izin mikrofon:** diminta otomatis di Android (`RECORD_AUDIO`), dengan arahan ke Pengaturan bila ditolak permanen. Izin notifikasi (Android 13+) diminta sekali agar notifikasi rekaman terlihat.
+- **Rekam di latar belakang (Android):** selama merekam, foreground service bertipe mikrofon dan partial wake lock menjaga rekaman tetap berjalan saat layar mati, aplikasi ditutup dengan tombol Kembali, atau di-swipe dari daftar Terbaru. Flutter engine di-cache sehingga engine audio tidak ikut dihancurkan bersama Activity.
+- **Notifikasi dan widget (Android):** notifikasi rekaman menampilkan durasi berjalan serta tombol Jeda/Lanjut dan Stop. Widget layar utama "Perekam Revoice" menyediakan tombol Rekam, lalu Jeda/Lanjut dan Stop selama merekam.
 - **Ketahanan:** header WAV diperbarui tiap sekitar 1 detik, perangkat input yang terputus atau disk penuh akan menghentikan rekaman dan menyimpan file secara otomatis, rekaman kosong dibuang.
 
 ## Struktur Proyek
@@ -41,7 +44,7 @@ Detail arsitektur dan standar kode real-time ada di [CLAUDE.md](CLAUDE.md).
 
 Semua platform:
 - Flutter SDK stable 3.50 atau lebih baru (Dart 3.14+), lihat `flutter doctor`.
-- CMake 3.18+ dan Git (miniaudio diunduh otomatis lewat CMake FetchContent pada build pertama, perlu akses ke github.com).
+- CMake 3.18+ dan Git. miniaudio, libogg, libopus, dan libFLAC diunduh otomatis lewat CMake FetchContent pada build pertama (perlu akses ke github.com) lalu dibangun statis ke dalam library engine. Untuk build offline, arahkan `-DFETCHCONTENT_SOURCE_DIR_MINIAUDIO=`, `-DFETCHCONTENT_SOURCE_DIR_OGG=`, `-DFETCHCONTENT_SOURCE_DIR_OPUS=`, dan `-DFETCHCONTENT_SOURCE_DIR_FLAC=` ke salinan lokal.
 
 ### Linux
 - Compiler C/C++17 (GCC 9+ atau Clang 10+), Ninja, pkg-config.
@@ -113,7 +116,7 @@ APK release ditandatangani dengan debug key bawaan Android SDK, sehingga dapat l
 
 ## Rilis
 
-Versi aplikasi diatur di `pubspec.yaml` (`version: 0.1.0+1`, angka setelah `+` adalah versionCode Android) dan dicerminkan oleh `kAppVersion` di `lib/app_info.dart`; test `test/app_info_test.dart` memastikan keduanya sama.
+Versi aplikasi diatur di `pubspec.yaml` (`version: 0.2.0+2`, angka setelah `+` adalah versionCode Android) dan dicerminkan oleh `kAppVersion` di `lib/app_info.dart`; test `test/app_info_test.dart` memastikan keduanya sama.
 
 Membuat rilis:
 1. Naikkan versi di `pubspec.yaml` dan `lib/app_info.dart`, lalu tambahkan bagian `## [x.y.z]` di `CHANGELOG.md`.
@@ -147,18 +150,19 @@ cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/native -j
 ctest --test-dir build/native --output-on-failure
 ```
-`test_dsp` memverifikasi akurasi Gain (-20..+24 dB), pemotongan noise oleh Noise Gate beserta attack/hold/release, rasio dan soft knee Compressor, makeup, serta bypass bit-exact dan transisi ON/OFF tanpa klik. `test_engine` menguji C ABI: siklus rekam/jeda/stop di 44.1 dan 48 kHz, isi header WAV, pemutar, dan pemrosesan offline.
+`test_dsp` memverifikasi akurasi Gain (-20..+24 dB), pemotongan noise oleh Noise Gate beserta attack/hold/release, rasio dan soft knee Compressor, makeup, serta bypass bit-exact dan transisi ON/OFF tanpa klik. `test_engine` menguji C ABI: siklus rekam/jeda/stop di 44.1 dan 48 kHz, isi header WAV, pemutar, pemrosesan offline, serta ekspor FLAC (diverifikasi lossless dengan decoder libFLAC), Opus (header Ogg, granule, dan level sinyal), dan WAV 24-bit/float.
 
 Sisi Flutter:
 ```bash
 flutter analyze
 flutter test
 ```
-Test Dart mencakup pengaturan efek, repositori rekaman (parsing WAV, rename, hapus), controller perekam (izin, perangkat terputus, disk penuh, siklus hidup aplikasi), widget (slider nonaktif saat OFF, alur rekam, daftar rekaman), dan integrasi FFI ke `build/native/libaudio_engine.so` (otomatis di-skip bila library belum dibangun; path lain dapat diberikan lewat `REVOICE_ENGINE_LIB`).
+Test Dart mencakup pengaturan efek, repositori rekaman (parsing WAV, rename, hapus), controller perekam (izin, perangkat terputus, disk penuh, siklus hidup aplikasi, aksi notifikasi dan widget Android), ekspor (pemilihan format, bitrate, salin tanpa konversi), widget (slider nonaktif saat OFF, alur rekam, daftar rekaman), dan integrasi FFI ke `build/native/libaudio_engine.so` (otomatis di-skip bila library belum dibangun; path lain dapat diberikan lewat `REVOICE_ENGINE_LIB`).
 
 ## Catatan dan Batasan
 
-- Format output tetap WAV 16-bit PCM. Engine juga mendukung 24-bit dan float 32-bit melalui C ABI bila dibutuhkan nanti.
+- Rekaman selalu disimpan sebagai WAV; FLAC dan Opus hanya tersedia saat ekspor atau bagikan. MP3 dan AAC tidak disertakan karena Opus memberi kualitas lebih baik pada bitrate yang sama tanpa masalah lisensi encoder.
+- Beberapa ROM Android (mis. dengan penghemat baterai agresif) tetap dapat menghentikan aplikasi di latar belakang; kecualikan Revoice dari optimasi baterai bila rekaman panjang terputus.
 - Batas ukuran file WAV adalah 4 GB (sekitar 6,2 jam stereo 48 kHz 16-bit); rekaman dihentikan dan disimpan otomatis saat batas tercapai.
 - Di Android 13+, notifikasi foreground service hanya terlihat di laci notifikasi bila izin notifikasi diberikan; perekaman tetap berjalan tanpa izin tersebut.
 - Di Linux, fitur Bagikan tidak tersedia (keterbatasan `share_plus`); gunakan Ekspor atau Buka folder.

@@ -4,7 +4,7 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
-const int kEngineAbiVersion = 1;
+const int kEngineAbiVersion = 2;
 const int kWaveformPointsPerSecond = 100;
 const int kWaveformReadCapacity = 4096;
 const int kDefaultDeviceIndex = -1;
@@ -316,23 +316,42 @@ typedef _PlayerStatusDart = int Function(Pointer<RvEngine>, Pointer<RvPlayerStat
 typedef _ProcessOfflineNative = Int32 Function(Pointer<RvEngine>, Pointer<Float>, Uint32, Uint32, Uint32, Int32);
 typedef _ProcessOfflineDart = int Function(Pointer<RvEngine>, Pointer<Float>, int, int, int, int);
 
-DynamicLibrary openEngineLibrary({String? overridePath}) {
+String resolveEngineLibraryPath({String? overridePath}) {
   final override = overridePath ?? Platform.environment['REVOICE_ENGINE_LIB'];
   if (override != null && override.isNotEmpty) {
-    return DynamicLibrary.open(override);
+    return override;
   }
   if (Platform.isAndroid) {
-    return DynamicLibrary.open('libaudio_engine.so');
+    return 'libaudio_engine.so';
   }
   if (Platform.isWindows) {
     final bundled = File('${File(Platform.resolvedExecutable).parent.path}\\audio_engine.dll');
-    return DynamicLibrary.open(bundled.existsSync() ? bundled.path : 'audio_engine.dll');
+    return bundled.existsSync() ? bundled.path : 'audio_engine.dll';
   }
   if (Platform.isLinux) {
     final bundled = File('${File(Platform.resolvedExecutable).parent.path}/lib/libaudio_engine.so');
-    return DynamicLibrary.open(bundled.existsSync() ? bundled.path : 'libaudio_engine.so');
+    return bundled.existsSync() ? bundled.path : 'libaudio_engine.so';
   }
   throw UnsupportedError('Platform ${Platform.operatingSystem} tidak didukung oleh engine audio Revoice.');
+}
+
+DynamicLibrary openEngineLibrary({String? overridePath}) =>
+    DynamicLibrary.open(resolveEngineLibraryPath(overridePath: overridePath));
+
+typedef _ExportAudioNative = Int32 Function(Pointer<Utf8>, Pointer<Utf8>, Int32, Int32);
+typedef _ExportAudioDart = int Function(Pointer<Utf8>, Pointer<Utf8>, int, int);
+
+int exportAudioWithLibrary(String libraryPath, String source, String target, int format, int option) {
+  final library = DynamicLibrary.open(libraryPath);
+  final export = library.lookupFunction<_ExportAudioNative, _ExportAudioDart>('rv_export_audio');
+  final sourcePtr = source.toNativeUtf8(allocator: calloc);
+  final targetPtr = target.toNativeUtf8(allocator: calloc);
+  try {
+    return export(sourcePtr, targetPtr, format, option);
+  } finally {
+    calloc.free(sourcePtr);
+    calloc.free(targetPtr);
+  }
 }
 
 final class _EngineBindings {
@@ -421,8 +440,10 @@ final class NativeAudioEngine implements AudioEngineApi, Finalizable {
 
   factory NativeAudioEngine.open({bool nullBackend = false, String? libraryPath}) {
     final DynamicLibrary library;
+    final String resolvedPath;
     try {
-      library = openEngineLibrary(overridePath: libraryPath);
+      resolvedPath = resolveEngineLibraryPath(overridePath: libraryPath);
+      library = DynamicLibrary.open(resolvedPath);
     } on Object catch (error) {
       throw EngineLoadException('Library engine audio tidak dapat dimuat: $error');
     }
@@ -435,7 +456,7 @@ final class NativeAudioEngine implements AudioEngineApi, Finalizable {
     if (handle == nullptr) {
       throw EngineLoadException('Engine audio gagal diinisialisasi (backend audio tidak tersedia).');
     }
-    return NativeAudioEngine._(bindings, handle);
+    return NativeAudioEngine._(bindings, handle).._libraryPath = resolvedPath;
   }
 
   static const int _textCapacity = 512;
@@ -447,7 +468,10 @@ final class NativeAudioEngine implements AudioEngineApi, Finalizable {
   final Pointer<Float> _waveform;
   final Pointer<Uint8> _text;
   late final NativeFinalizer _finalizer;
+  late final String _libraryPath;
   bool _disposed = false;
+
+  String get libraryPath => _libraryPath;
 
   void _ensureAlive() {
     if (_disposed) {

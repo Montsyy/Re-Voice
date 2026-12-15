@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define RV_ABI_VERSION 1
+#define RV_ABI_VERSION 2
 
 #define RV_OK 0
 #define RV_ERROR_INVALID_ARGUMENT (-1)
@@ -41,6 +41,12 @@ extern "C" {
 #define RV_SAMPLE_FORMAT_S16 0
 #define RV_SAMPLE_FORMAT_S24 1
 #define RV_SAMPLE_FORMAT_F32 2
+
+#define RV_EXPORT_WAV_S16 0
+#define RV_EXPORT_WAV_S24 1
+#define RV_EXPORT_WAV_F32 2
+#define RV_EXPORT_FLAC 3
+#define RV_EXPORT_OPUS 4
 
 #define RV_ENGINE_FLAG_NULL_BACKEND 1u
 
@@ -132,6 +138,8 @@ RV_API int32_t rv_engine_player_get_status(rv_engine* engine, rv_player_status* 
 
 RV_API int32_t rv_engine_process_offline(rv_engine* engine, float* interleaved, uint32_t frames, uint32_t channels,
                                          uint32_t sample_rate, int32_t reset_state);
+
+RV_API int32_t rv_export_audio(const char* source_utf8, const char* target_utf8, int32_t format, int32_t option);
 
 #ifdef __cplusplus
 }

@@ -1,6 +1,11 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../ffi/audio_bindings.dart';
+import '../state/audio_export.dart';
 import '../state/file_actions.dart';
 import '../state/platform_bridge.dart';
 import '../state/playback_controller.dart';
@@ -15,6 +20,8 @@ class AppServices {
     required this.playback,
     required this.repository,
     required this.fileActions,
+    required this.exporter,
+    required this.exportCacheDirectory,
   });
 
   factory AppServices.create({
@@ -23,6 +30,8 @@ class AppServices {
     RecordingsRepository? repository,
     PlatformBridge? platform,
     FileActions? fileActions,
+    AudioConverter? converter,
+    Future<Directory> Function()? exportCacheDirectory,
     DateTime Function()? now,
   }) {
     final repo = repository ?? RecordingsRepository.forPlatform();
@@ -41,14 +50,22 @@ class AppServices {
       playback: playback,
       repository: repo,
       fileActions: fileActions ?? const PlatformFileActions(),
+      exporter: AudioExporter(converter),
+      exportCacheDirectory: exportCacheDirectory ?? _defaultExportCache,
     );
   }
+
+  static Future<Directory> _defaultExportCache() async =>
+      Directory(p.join((await getTemporaryDirectory()).path, 'revoice_export'));
 
   final AudioEngineApi engine;
   final RecorderController recorder;
   final PlaybackController playback;
   final RecordingsRepository repository;
   final FileActions fileActions;
+  final AudioExporter exporter;
+  final Future<Directory> Function() exportCacheDirectory;
+  ExportOptions lastExportOptions = const ExportOptions();
   bool _disposed = false;
 
   Future<void> shutdown() async {

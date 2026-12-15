@@ -3,15 +3,7 @@
 #include <algorithm>
 #include <chrono>
 
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
+#include "decoder_util.h"
 
 namespace revoice {
 
@@ -25,21 +17,6 @@ constexpr auto kReaderIdleSleep = std::chrono::milliseconds(5);
 constexpr auto kFadeTimeout = std::chrono::milliseconds(150);
 constexpr auto kPrefillTimeout = std::chrono::milliseconds(300);
 
-ma_result initDecoder(const std::string& utf8_path, const ma_decoder_config* config, ma_decoder* decoder) {
-#if defined(_WIN32)
-  const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8_path.c_str(), -1, nullptr, 0);
-  if (length <= 0) {
-    return MA_INVALID_ARGS;
-  }
-  std::wstring wide(static_cast<std::size_t>(length), L'\0');
-  if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8_path.c_str(), -1, wide.data(), length) <= 0) {
-    return MA_INVALID_ARGS;
-  }
-  return ma_decoder_init_file_w(wide.c_str(), config, decoder);
-#else
-  return ma_decoder_init_file(utf8_path.c_str(), config, decoder);
-#endif
-}
 
 }
 
@@ -160,7 +137,7 @@ int32_t AudioPlayer::open(const std::string& utf8_path) {
   }
   ma_decoder_config decoder_config = ma_decoder_config_init(ma_format_f32, 0, 0);
   decoder_config.encodingFormat = ma_encoding_format_wav;
-  if (initDecoder(utf8_path, &decoder_config, &decoder_) != MA_SUCCESS) {
+  if (initDecoderUtf8(utf8_path, &decoder_config, &decoder_) != MA_SUCCESS) {
     return RV_ERROR_FILE_OPEN;
   }
   decoder_ready_ = true;

@@ -4,15 +4,7 @@
 #include <cmath>
 #include <cstring>
 
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
+#include "file_util.h"
 
 namespace revoice {
 
@@ -45,21 +37,6 @@ bool writeU32At(std::FILE* file, long offset, uint32_t value) {
   return std::fseek(file, offset, SEEK_SET) == 0 && std::fwrite(bytes, 1, 4, file) == 4;
 }
 
-std::FILE* openForWriting(const std::string& utf8_path) {
-#if defined(_WIN32)
-  const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8_path.c_str(), -1, nullptr, 0);
-  if (length <= 0) {
-    return nullptr;
-  }
-  std::wstring wide(static_cast<std::size_t>(length), L'\0');
-  if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8_path.c_str(), -1, wide.data(), length) <= 0) {
-    return nullptr;
-  }
-  return _wfopen(wide.c_str(), L"wb");
-#else
-  return std::fopen(utf8_path.c_str(), "wb");
-#endif
-}
 
 }
 
@@ -72,7 +49,7 @@ bool WavWriter::open(const std::string& utf8_path, uint32_t sample_rate, uint16_
   if (utf8_path.empty() || sample_rate == 0 || channels == 0) {
     return false;
   }
-  file_ = openForWriting(utf8_path);
+  file_ = openFileUtf8(utf8_path, true);
   if (file_ == nullptr) {
     return false;
   }

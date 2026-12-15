@@ -11,6 +11,7 @@
 #include <thread>
 #include <vector>
 
+#include "audio_export.h"
 #include "audio_player.h"
 #include "dsp_chain.h"
 #include "miniaudio.h"
@@ -714,6 +715,19 @@ int32_t rv_engine_process_offline(rv_engine* engine, float* interleaved, uint32_
       offset += n;
     }
     return RV_OK;
+  } catch (const std::bad_alloc&) {
+    return RV_ERROR_OUT_OF_MEMORY;
+  } catch (...) {
+    return RV_ERROR_UNKNOWN;
+  }
+}
+
+int32_t rv_export_audio(const char* source_utf8, const char* target_utf8, int32_t format, int32_t option) {
+  if (source_utf8 == nullptr || target_utf8 == nullptr) {
+    return RV_ERROR_INVALID_ARGUMENT;
+  }
+  try {
+    return revoice::exportAudio(std::string(source_utf8), std::string(target_utf8), format, option);
   } catch (const std::bad_alloc&) {
     return RV_ERROR_OUT_OF_MEMORY;
   } catch (...) {

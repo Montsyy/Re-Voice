@@ -1,7 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../state/recorder_controller.dart';
-import '../state/recording_settings.dart';
 import 'formatters.dart';
 import 'theme.dart';
 
@@ -39,7 +38,7 @@ class TransportControls extends StatelessWidget {
           ),
         );
         final info = Text(
-          '${RecordingSettings.formatLabel} · ${formatSampleRate(rate)} · ${formatChannels(channels)}',
+          '${recorder.recordingSettings.formatLabel} · ${formatSampleRate(rate)} · ${formatChannels(channels)}',
           style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
           textAlign: TextAlign.center,
         );
