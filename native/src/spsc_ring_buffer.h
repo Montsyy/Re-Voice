@@ -47,7 +47,9 @@ class SpscRingBuffer {
     const std::size_t start = w & mask_;
     const std::size_t first = std::min(n, capacity() - start);
     std::copy_n(data, first, storage_.data() + start);
-    std::copy_n(data + first, n - first, storage_.data());
+    if (n > first) {
+      std::copy_n(data + first, n - first, storage_.data());
+    }
     write_index_.store(w + n, std::memory_order_release);
     return n;
   }
@@ -62,7 +64,9 @@ class SpscRingBuffer {
     const std::size_t start = r & mask_;
     const std::size_t first = std::min(n, capacity() - start);
     std::copy_n(storage_.data() + start, first, out);
-    std::copy_n(storage_.data(), n - first, out + first);
+    if (n > first) {
+      std::copy_n(storage_.data(), n - first, out + first);
+    }
     read_index_.store(r + n, std::memory_order_release);
     return n;
   }
