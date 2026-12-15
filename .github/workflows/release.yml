@@ -67,10 +67,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
-      KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-      KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-      KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -82,16 +78,6 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - name: Release keystore
-        if: ${{ env.KEYSTORE_BASE64 != '' }}
-        run: |
-          echo "$KEYSTORE_BASE64" | base64 -d > android/release.jks
-          {
-            echo "storeFile=release.jks"
-            echo "storePassword=$KEYSTORE_PASSWORD"
-            echo "keyAlias=$KEY_ALIAS"
-            echo "keyPassword=$KEY_PASSWORD"
-          } > android/key.properties
       - run: flutter pub get
       - run: flutter build apk --release
       - name: Package
@@ -183,5 +169,6 @@ jobs:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: Revoice ${{ needs.prepare.outputs.tag }}
           body_path: notes.md
-          prerelease: ${{ startsWith(needs.prepare.outputs.tag, 'v0.') }}
+          prerelease: false
+          make_latest: true
           files: dist/*

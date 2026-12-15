@@ -109,19 +109,7 @@ flutter build appbundle --release
 ```
 Library `libaudio_engine.so` dibangun oleh Gradle melalui `externalNativeBuild` untuk semua ABI (arm64-v8a, armeabi-v7a, x86_64) dan dikemas ke dalam APK.
 
-#### Signing release
-Tanpa `android/key.properties`, build release ditandatangani dengan debug key (cukup untuk uji coba, tidak untuk Play Store). Untuk kunci release:
-```bash
-keytool -genkey -v -keystore android/release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias revoice
-```
-Lalu buat `android/key.properties` (sudah diabaikan git):
-```properties
-storeFile=release.jks
-storePassword=<password-keystore>
-keyAlias=revoice
-keyPassword=<password-key>
-```
-Simpan keystore baik-baik: update aplikasi harus ditandatangani dengan kunci yang sama.
+APK release ditandatangani dengan debug key bawaan Android SDK, sehingga dapat langsung dipasang (sideload) tetapi tidak ditujukan untuk Play Store.
 
 ## Rilis
 
@@ -130,11 +118,9 @@ Versi aplikasi diatur di `pubspec.yaml` (`version: 0.1.0+1`, angka setelah `+` a
 Membuat rilis:
 1. Naikkan versi di `pubspec.yaml` dan `lib/app_info.dart`, lalu tambahkan bagian `## [x.y.z]` di `CHANGELOG.md`.
 2. Merge ke `main`.
-3. Workflow `.github/workflows/release.yml` membaca versi dari `pubspec.yaml`. Bila tag `vx.y.z` belum ada, workflow membuat tag tersebut, membangun APK, bundle Linux (`.tar.gz`), dan Windows (`.zip`), lalu menerbitkan GitHub Release dengan catatan dari `CHANGELOG.md`. Push ke `main` tanpa kenaikan versi tidak menghasilkan rilis. Versi `0.x` ditandai sebagai pre-release.
+3. Workflow `.github/workflows/release.yml` membaca versi dari `pubspec.yaml`. Bila tag `vx.y.z` belum ada, workflow membuat tag tersebut, membangun APK, bundle Linux (`.tar.gz`), dan Windows (`.zip`), lalu menerbitkan GitHub Release dengan catatan dari `CHANGELOG.md`. Push ke `main` tanpa kenaikan versi tidak menghasilkan rilis.
 
 Workflow juga berjalan bila tag `v*` di-push manual (tag harus sama dengan versi di `pubspec.yaml`), dan dapat dijalankan ulang lewat "Run workflow" (workflow_dispatch) untuk membangun ulang rilis versi saat ini.
-
-APK di GitHub Release ditandatangani dengan kunci release bila secret repositori `ANDROID_KEYSTORE_BASE64` (isi `base64 -w0 release.jks`), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, dan `ANDROID_KEY_PASSWORD` diisi; jika tidak, memakai debug key.
 
 Logo dan semua ikon platform (launcher Android termasuk adaptive dan themed icon, ikon jendela Linux, `app_icon.ico` Windows) dihasilkan dari satu sumber:
 ```bash
