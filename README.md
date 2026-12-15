@@ -1,0 +1,176 @@
+<p align="center"><img src="assets/branding/revoice_logo.png" width="128" alt="Logo Revoice"></p>
+
+# Revoice
+
+Versi terbaru: **0.1.0** (lihat [CHANGELOG.md](CHANGELOG.md)).
+
+Perekam suara lintas platform (Windows, Linux, Android) dengan pemrosesan audio real-time. UI dibangun dengan Flutter, sedangkan engine audio dan DSP ditulis dalam C++17 di atas [miniaudio](https://miniaud.io) dan dipanggil lewat `dart:ffi`.
+
+## Fitur
+
+- **Signal chain:** `Mic -> [ON/OFF] Gain -> [ON/OFF] Noise Gate -> [ON/OFF] Compressor -> WAV + visualizer`.
+  - **Gain (Pre-Amp):** -20 dB sampai +24 dB, default 0 dB.
+  - **Noise Gate:** Threshold -80..0 dB, Attack 1..100 ms, Hold 10..500 ms, Release 10..1000 ms, indikator Terbuka/Tertutup.
+  - **Compressor:** Threshold -60..0 dB, Ratio 1:1..20:1, Attack 1..100 ms, Release 10..1000 ms, Makeup 0..+24 dB, meter Gain Reduction.
+  - Setiap efek punya switch ON/OFF independen dengan crossfade 10 ms sehingga tidak ada pop/klik saat diubah di tengah rekaman. Saat OFF, sinyal lewat tanpa perubahan (bit-exact).
+- **Perekaman:** Record, Pause/Resume, Stop dengan penghitung durasi real-time. Output WAV 16-bit PCM (dengan dither TPDF), 44.1 kHz atau 48 kHz, mono atau stereo.
+- **Visualisasi:** meter Peak/RMS dalam dBFS untuk input dan output, peak hold, indikator klipping merah (ketuk untuk reset), dan waveform live.
+- **Panel efek:** kartu terpisah per efek, slider otomatis redup dan nonaktif saat switch OFF, preset (Netral, Vokal/Podcast, Ruang Bising, Musik Akustik).
+- **Manajemen rekaman:** daftar rekaman dengan pemutar (seek), ganti nama, hapus, bagikan (Android, Windows), dan ekspor lewat dialog simpan (Windows, Linux).
+- **Izin mikrofon:** diminta otomatis di Android (`RECORD_AUDIO`), dengan arahan ke Pengaturan bila ditolak permanen. Selama merekam, Android menjalankan foreground service bertipe mikrofon agar rekaman tetap berjalan saat layar mati atau aplikasi di latar belakang.
+- **Ketahanan:** header WAV diperbarui tiap sekitar 1 detik, perangkat input yang terputus atau disk penuh akan menghentikan rekaman dan menyimpan file secara otomatis, rekaman kosong dibuang.
+
+## Struktur Proyek
+
+```text
+native/                    Engine C++ (miniaudio, DSP, WAV writer, player) + unit test
+  include/audio_engine.h   C ABI untuk dart:ffi
+  src/                     audio_engine, dsp_chain, gain, noise_gate, compressor, wav_writer, audio_player
+  tests/                   test_dsp.cpp (sinyal sintetis), test_engine.cpp (C ABI, backend null)
+lib/
+  ffi/audio_bindings.dart  Binding dart:ffi
+  state/                   Controller perekam/pemutar, pengaturan, repositori rekaman
+  ui/                      Halaman, waveform, VU meter, kartu efek
+test/                      Test Dart (unit, widget, integrasi FFI)
+android/ linux/ windows/   Runner platform yang ikut membangun native/
+```
+
+Detail arsitektur dan standar kode real-time ada di [CLAUDE.md](CLAUDE.md).
+
+## Dependensi Sistem
+
+Semua platform:
+- Flutter SDK stable 3.50 atau lebih baru (Dart 3.14+), lihat `flutter doctor`.
+- CMake 3.18+ dan Git (miniaudio diunduh otomatis lewat CMake FetchContent pada build pertama, perlu akses ke github.com).
+
+### Linux
+- Compiler C/C++17 (GCC 9+ atau Clang 10+), Ninja, pkg-config.
+- GTK 3 untuk runner Flutter, header ALSA tidak diperlukan (miniaudio memuat ALSA/PulseAudio/PipeWire secara dinamis saat runtime).
+
+Debian/Ubuntu:
+```bash
+sudo apt-get install clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev git
+```
+Fedora:
+```bash
+sudo dnf install clang cmake ninja-build gtk3-devel git
+```
+Runtime: PulseAudio, PipeWire (dengan pipewire-pulse) atau ALSA.
+
+### Windows
+- Windows 10/11 64-bit.
+- Visual Studio 2022 dengan workload **Desktop development with C++** (MSVC, Windows SDK, CMake).
+- Akses mikrofon untuk aplikasi desktop harus diizinkan di **Settings > Privacy & security > Microphone**.
+
+### Android
+- Android Studio atau Android SDK command-line tools, dengan:
+  - Android SDK Platform 36, Build-Tools 36.
+  - NDK 28.2.13676358 (sesuai `flutter.ndkVersion`).
+  - CMake 3.22.1 (dari SDK Manager).
+- JDK 21 (lint AGP 9 gagal pada JDK 17).
+- Perangkat atau emulator Android 7.0 (API 24) ke atas. Di emulator, aktifkan input mikrofon host (Extended controls > Microphone).
+
+Contoh instalasi paket SDK lewat command line:
+```bash
+sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+flutter config --android-sdk <path-android-sdk>
+```
+
+## Build dan Run
+
+Siapkan dependensi Dart sekali:
+```bash
+flutter pub get
+```
+
+### Linux
+```bash
+flutter run -d linux
+flutter build linux --release
+./build/linux/x64/release/bundle/revoice
+```
+Bundle berisi `lib/libaudio_engine.so` di samping `libapp.so`; salin seluruh folder `bundle/` bila mendistribusikan.
+
+### Windows
+Jalankan dari "Developer PowerShell for VS 2022" atau terminal biasa setelah Visual Studio terpasang:
+```powershell
+flutter run -d windows
+flutter build windows --release
+.\build\windows\x64\runner\Release\revoice.exe
+```
+`audio_engine.dll` disalin otomatis ke folder yang sama dengan `revoice.exe`.
+
+### Android
+```bash
+flutter devices
+flutter run -d <id-perangkat>
+flutter build apk --release
+flutter build appbundle --release
+```
+Library `libaudio_engine.so` dibangun oleh Gradle melalui `externalNativeBuild` untuk semua ABI (arm64-v8a, armeabi-v7a, x86_64) dan dikemas ke dalam APK.
+
+#### Signing release
+Tanpa `android/key.properties`, build release ditandatangani dengan debug key (cukup untuk uji coba, tidak untuk Play Store). Untuk kunci release:
+```bash
+keytool -genkey -v -keystore android/release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias revoice
+```
+Lalu buat `android/key.properties` (sudah diabaikan git):
+```properties
+storeFile=release.jks
+storePassword=<password-keystore>
+keyAlias=revoice
+keyPassword=<password-key>
+```
+Simpan keystore baik-baik: update aplikasi harus ditandatangani dengan kunci yang sama.
+
+## Rilis
+
+Versi aplikasi diatur di `pubspec.yaml` (`version: 0.1.0+1`, angka setelah `+` adalah versionCode Android) dan dicerminkan oleh `kAppVersion` di `lib/app_info.dart`; test `test/app_info_test.dart` memastikan keduanya sama.
+
+Membuat rilis:
+1. Perbarui versi di `pubspec.yaml`, `lib/app_info.dart`, dan `CHANGELOG.md`.
+2. Buat dan push tag, misalnya `git tag v0.1.0 && git push origin v0.1.0`.
+3. Workflow `.github/workflows/release.yml` membangun APK, bundle Linux (`.tar.gz`), dan Windows (`.zip`), lalu menerbitkan GitHub Release dengan catatan dari `CHANGELOG.md`. Versi `0.x` ditandai sebagai pre-release.
+
+APK di GitHub Release ditandatangani dengan kunci release bila secret repositori `ANDROID_KEYSTORE_BASE64` (isi `base64 -w0 release.jks`), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, dan `ANDROID_KEY_PASSWORD` diisi; jika tidak, memakai debug key.
+
+Logo dan semua ikon platform (launcher Android termasuk adaptive dan themed icon, ikon jendela Linux, `app_icon.ico` Windows) dihasilkan dari satu sumber:
+```bash
+pip install cairosvg pillow
+python3 tool/generate_icons.py
+```
+File `linux/revoice.desktop` disertakan di bundle Linux untuk integrasi menu desktop.
+
+## Lokasi Rekaman
+
+| Platform | Folder |
+|---|---|
+| Linux | `~/Documents/Revoice` (direktori XDG Documents) |
+| Windows | `%USERPROFILE%\Documents\Revoice` |
+| Android | `Android/data/com.montsyy.revoice/files/Recordings` (penyimpanan khusus aplikasi, gunakan menu Bagikan untuk mengirim file) |
+
+Variabel lingkungan `REVOICE_RECORDINGS_DIR` dapat menimpa folder ini (berguna untuk pengujian di desktop). Nama file default: `Rekaman_YYYY-MM-DD_HH-MM-SS.wav`.
+
+## Pengujian
+
+Engine native (tanpa mikrofon fisik, memakai sinyal sintetis dan backend null miniaudio):
+```bash
+cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/native -j
+ctest --test-dir build/native --output-on-failure
+```
+`test_dsp` memverifikasi akurasi Gain (-20..+24 dB), pemotongan noise oleh Noise Gate beserta attack/hold/release, rasio dan soft knee Compressor, makeup, serta bypass bit-exact dan transisi ON/OFF tanpa klik. `test_engine` menguji C ABI: siklus rekam/jeda/stop di 44.1 dan 48 kHz, isi header WAV, pemutar, dan pemrosesan offline.
+
+Sisi Flutter:
+```bash
+flutter analyze
+flutter test
+```
+Test Dart mencakup pengaturan efek, repositori rekaman (parsing WAV, rename, hapus), controller perekam (izin, perangkat terputus, disk penuh, siklus hidup aplikasi), widget (slider nonaktif saat OFF, alur rekam, daftar rekaman), dan integrasi FFI ke `build/native/libaudio_engine.so` (otomatis di-skip bila library belum dibangun; path lain dapat diberikan lewat `REVOICE_ENGINE_LIB`).
+
+## Catatan dan Batasan
+
+- Format output tetap WAV 16-bit PCM. Engine juga mendukung 24-bit dan float 32-bit melalui C ABI bila dibutuhkan nanti.
+- Batas ukuran file WAV adalah 4 GB (sekitar 6,2 jam stereo 48 kHz 16-bit); rekaman dihentikan dan disimpan otomatis saat batas tercapai.
+- Di Android 13+, notifikasi foreground service hanya terlihat di laci notifikasi bila izin notifikasi diberikan; perekaman tetap berjalan tanpa izin tersebut.
+- Di Linux, fitur Bagikan tidak tersedia (keterbatasan `share_plus`); gunakan Ekspor atau Buka folder.

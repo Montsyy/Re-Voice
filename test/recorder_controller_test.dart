@@ -1,0 +1,325 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui' show AppLifecycleState;
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:revoice/ffi/audio_bindings.dart';
+import 'package:revoice/state/effect_settings.dart';
+import 'package:revoice/state/platform_bridge.dart';
+import 'package:revoice/state/playback_controller.dart';
+import 'package:revoice/state/recorder_controller.dart';
+import 'package:revoice/state/recording_settings.dart';
+import 'package:revoice/state/recordings_repository.dart';
+import 'package:revoice/state/settings_store.dart';
+
+import 'support/fakes.dart';
+
+class Harness {
+  Harness({
+    MicPermissionStatus permission = MicPermissionStatus.granted,
+    MicPermissionStatus requestResult = MicPermissionStatus.granted,
+    RecordingSettings? recording,
+    EffectSettings? effects,
+  })  : engine = FakeAudioEngine(),
+        platform = FakePlatformBridge(status: permission, requestResult: requestResult),
+        store = MemorySettingsStore(recording: recording, effects: effects),
+        root = Directory.systemTemp.createTempSync('revoice_ctrl_') {
+    repository = RecordingsRepository(resolveDirectory: () async => Directory(p.join(root.path, 'rec')));
+    playback = PlaybackController(engine: engine);
+    controller = RecorderController(
+      engine: engine,
+      settingsStore: store,
+      repository: repository,
+      platform: platform,
+      playback: playback,
+      now: () => DateTime(2026, 12, 15, 10, 30, 0),
+      monotonic: clock.call,
+      saveDelay: Duration.zero,
+    );
+    subscription = controller.events.listen(events.add);
+  }
+
+  final FakeAudioEngine engine;
+  final FakePlatformBridge platform;
+  final MemorySettingsStore store;
+  final Directory root;
+  final ManualClock clock = ManualClock();
+  final List<RecorderEvent> events = [];
+  late final RecordingsRepository repository;
+  late final PlaybackController playback;
+  late final RecorderController controller;
+  late final StreamSubscription<RecorderEvent> subscription;
+
+  Future<void> dispose() async {
+    await subscription.cancel();
+    controller.dispose();
+    playback.dispose();
+    repository.dispose();
+    if (root.existsSync()) {
+      root.deleteSync(recursive: true);
+    }
+  }
+}
+
+Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 5));
+
+void main() {
+  late Harness h;
+
+  tearDown(() async => h.dispose());
+
+  test('initialize memuat pengaturan, mengirim parameter, dan memulai monitoring', () async {
+    h = Harness(
+      recording: const RecordingSettings(sampleRate: 44100, channels: 2, deviceName: 'USB Mic'),
+      effects: EffectSettings.defaults().withValue(EngineParam.gainDb, 7.5),
+    );
+    await h.controller.initialize();
+    expect(h.engine.params[EngineParam.gainDb], 7.5);
+    expect(h.engine.lastDeviceIndex, 1);
+    expect(h.engine.lastRequestedSampleRate, 44100);
+    expect(h.engine.lastRequestedChannels, 2);
+    expect(h.controller.isInputActive, isTrue);
+    expect(h.controller.engineState, EngineState.monitoring);
+    expect(h.controller.activeSampleRate, 44100);
+    expect(h.controller.backendName, 'Fake');
+  });
+
+  test('perangkat tersimpan yang hilang memakai default', () async {
+    h = Harness(recording: const RecordingSettings(deviceName: 'Mic Lama'));
+    await h.controller.initialize();
+    expect(h.engine.lastDeviceIndex, kDefaultDeviceIndex);
+    expect(h.controller.selectedDeviceMissing, isTrue);
+  });
+
+  test('izin ditolak menahan input lalu dapat diminta ulang', () async {
+    h = Harness(permission: MicPermissionStatus.denied, requestResult: MicPermissionStatus.denied);
+    await h.controller.initialize();
+    expect(h.platform.requests, 1);
+    expect(h.controller.isInputActive, isFalse);
+    expect(h.controller.permission, MicPermissionStatus.denied);
+    expect(h.engine.startCalls, 0);
+
+    h.platform.requestResult = MicPermissionStatus.granted;
+    await h.controller.setInputEnabled(true);
+    expect(h.controller.permission, MicPermissionStatus.granted);
+    expect(h.controller.isInputActive, isTrue);
+  });
+
+  test('izin ditolak permanen tidak berubah menjadi denied biasa', () async {
+    h = Harness(permission: MicPermissionStatus.denied, requestResult: MicPermissionStatus.permanentlyDenied);
+    await h.controller.initialize();
+    expect(h.controller.permission, MicPermissionStatus.permanentlyDenied);
+    await h.controller.handleLifecycleChange(AppLifecycleState.resumed);
+    expect(h.controller.permission, MicPermissionStatus.permanentlyDenied);
+    h.platform.status = MicPermissionStatus.granted;
+    await h.controller.handleLifecycleChange(AppLifecycleState.resumed);
+    expect(h.controller.isInputActive, isTrue);
+  });
+
+  test('alur rekam, jeda, lanjut, stop menghasilkan file WAV', () async {
+    h = Harness();
+    await h.controller.initialize();
+    expect(await h.controller.startRecording(), isTrue);
+    final path = h.engine.recordingPath!;
+    expect(p.basename(path), 'Rekaman_2026-12-15_10-30-00.wav');
+    expect(h.engine.lastFormat, SampleFormat.pcm16);
+    expect(h.controller.isRecording, isTrue);
+    expect(h.controller.activeRecordingPath, path);
+    expect(h.platform.serviceLog, ['start:${p.basename(path)}']);
+
+    h.engine.advance(const Duration(milliseconds: 1250));
+    h.controller.poll();
+    expect(h.controller.elapsed.value, const Duration(milliseconds: 1200));
+
+    h.controller.togglePause();
+    expect(h.controller.isPaused, isTrue);
+    h.engine.advance(const Duration(seconds: 1));
+    h.controller.poll();
+    expect(h.controller.elapsed.value, const Duration(milliseconds: 1200));
+
+    h.controller.togglePause();
+    expect(h.controller.isPaused, isFalse);
+    h.engine.advance(const Duration(milliseconds: 750));
+
+    final info = await h.controller.stopRecording();
+    expect(info, isNotNull);
+    expect(info!.duration, const Duration(seconds: 2));
+    expect(h.controller.isRecording, isFalse);
+    expect(h.controller.engineState, EngineState.monitoring);
+    expect(h.controller.elapsed.value, Duration.zero);
+    expect(h.platform.serviceLog.last, 'stop');
+    await settle();
+    expect(h.events.last.kind, RecorderEventKind.success);
+    final listed = await h.repository.list();
+    expect(listed.single.path, path);
+  });
+
+  test('rekaman tanpa frame dibuang', () async {
+    h = Harness();
+    await h.controller.initialize();
+    await h.controller.startRecording();
+    final path = h.engine.recordingPath!;
+    expect(await h.controller.stopRecording(), isNull);
+    expect(File(path).existsSync(), isFalse);
+    await settle();
+    expect(h.events.last.message, contains('kosong'));
+  });
+
+  test('mulai merekam saat input mati akan menyalakan input', () async {
+    h = Harness();
+    await h.controller.initialize();
+    await h.controller.setInputEnabled(false);
+    expect(h.controller.isInputActive, isFalse);
+    expect(await h.controller.startRecording(), isTrue);
+    expect(h.controller.isInputActive, isTrue);
+    expect(h.controller.isRecording, isTrue);
+  });
+
+  test('kegagalan membuka perangkat dilaporkan', () async {
+    h = Harness();
+    h.engine.startResult = EngineResult.device;
+    await h.controller.initialize();
+    expect(h.controller.isInputActive, isFalse);
+    expect(h.controller.inputError, contains('Perangkat input'));
+    expect(await h.controller.startRecording(), isFalse);
+    await settle();
+    expect(h.events.last.kind, RecorderEventKind.error);
+  });
+
+  test('parameter dikirim ke engine dengan clamp dan disimpan', () async {
+    h = Harness();
+    await h.controller.initialize();
+    h.controller.setParam(EngineParam.gainDb, 30);
+    expect(h.controller.effects[EngineParam.gainDb], 24);
+    expect(h.engine.params[EngineParam.gainDb], 24);
+    h.controller.setEffectEnabled(EffectKind.compressor, true);
+    expect(h.engine.params[EngineParam.compEnabled], 1);
+    await settle();
+    expect(h.store.effects![EngineParam.gainDb], 24);
+    expect(h.store.effects!.isEnabled(EffectKind.compressor), isTrue);
+
+    h.controller.applyPreset(kEffectPresets.firstWhere((preset) => preset.id == 'noisy-room'));
+    expect(h.engine.params[EngineParam.gateEnabled], 1);
+    expect(h.engine.params[EngineParam.gateThresholdDb], -42);
+    expect(h.engine.params[EngineParam.gainDb], 24);
+    h.controller.resetEffect(EffectKind.gate);
+    expect(h.engine.params[EngineParam.gateThresholdDb], EngineParam.gateThresholdDb.defaultValue);
+  });
+
+  test('perangkat terputus saat merekam menghentikan dan menyimpan rekaman', () async {
+    h = Harness();
+    await h.controller.initialize();
+    await h.controller.startRecording();
+    h.engine.advance(const Duration(seconds: 1));
+    h.engine.deviceRunning = false;
+    h.controller.poll();
+    expect(h.controller.isRecording, isTrue);
+    h.clock.advance(const Duration(seconds: 2));
+    h.controller.poll();
+    await settle();
+    expect(h.controller.isRecording, isFalse);
+    expect(h.controller.isInputActive, isFalse);
+    expect(h.controller.inputError, isNotNull);
+    expect(h.events.last.kind, RecorderEventKind.error);
+    expect(h.events.last.recording, isNotNull);
+    expect((await h.repository.list()).single.duration, const Duration(seconds: 1));
+  });
+
+  test('error penulisan disk menghentikan rekaman', () async {
+    h = Harness();
+    await h.controller.initialize();
+    await h.controller.startRecording();
+    h.engine.advance(const Duration(milliseconds: 500));
+    h.engine.lastError = EngineResult.fileWrite;
+    h.controller.poll();
+    await settle();
+    expect(h.controller.isRecording, isFalse);
+    expect(h.controller.isInputActive, isTrue);
+    expect(h.events.last.message, contains('penyimpanan'));
+  });
+
+  test('frame yang hilang memunculkan peringatan sekali', () async {
+    h = Harness();
+    await h.controller.initialize();
+    await h.controller.startRecording();
+    h.engine.droppedFrames = 480;
+    h.controller.poll();
+    h.controller.poll();
+    await settle();
+    expect(h.events.where((event) => event.kind == RecorderEventKind.warning).length, 1);
+  });
+
+  test('siklus hidup: input dilepas saat aplikasi tersembunyi, kecuali sedang merekam', () async {
+    h = Harness();
+    await h.controller.initialize();
+    await h.controller.handleLifecycleChange(AppLifecycleState.hidden);
+    expect(h.controller.isInputActive, isFalse);
+    await h.controller.handleLifecycleChange(AppLifecycleState.resumed);
+    expect(h.controller.isInputActive, isTrue);
+
+    await h.controller.startRecording();
+    await h.controller.handleLifecycleChange(AppLifecycleState.hidden);
+    expect(h.controller.isRecording, isTrue);
+    expect(h.engine.deviceRunning, isTrue);
+  });
+
+  test('mengganti sample rate me-restart input, ditolak saat merekam', () async {
+    h = Harness();
+    await h.controller.initialize();
+    await h.controller.updateRecordingSettings(h.controller.recordingSettings.copyWith(sampleRate: 44100));
+    expect(h.engine.sampleRate, 44100);
+    expect(h.controller.activeSampleRate, 44100);
+    expect(h.store.recording!.sampleRate, 44100);
+
+    await h.controller.startRecording();
+    await h.controller.updateRecordingSettings(h.controller.recordingSettings.copyWith(sampleRate: 48000));
+    expect(h.engine.sampleRate, 44100);
+    expect(h.controller.recordingSettings.sampleRate, 44100);
+  });
+
+  test('poll memperbarui meter, waveform, dan klipping', () async {
+    h = Harness();
+    await h.controller.initialize();
+    h.engine.inputPeakDb = -6;
+    h.engine.gateOpen = true;
+    h.engine.gainReductionDb = 4.5;
+    h.engine.clipped = true;
+    h.engine.advance(const Duration(milliseconds: 200), amplitude: 0.5);
+    h.controller.poll();
+    final meters = h.controller.meters.value;
+    expect(meters.active, isTrue);
+    expect(meters.inputPeakDb, -6);
+    expect(meters.inputHoldDb, -6);
+    expect(meters.gateOpen, isTrue);
+    expect(meters.gainReductionDb, 4.5);
+    expect(meters.clipped, isTrue);
+    expect(h.controller.waveform.length, 20);
+    h.controller.resetClip();
+    expect(h.engine.resetClipCalls, 1);
+    expect(h.controller.meters.value.clipped, isFalse);
+  });
+
+  test('memulai rekaman menutup pemutar yang aktif', () async {
+    h = Harness();
+    await h.controller.initialize();
+    final dir = await h.repository.directory();
+    final file = p.join(dir.path, 'lama.wav');
+    writeTestWav(file, frames: 48000);
+    expect(h.playback.play(file), isNull);
+    expect(h.playback.isPlaying, isTrue);
+    await h.controller.startRecording();
+    expect(h.playback.isOpen, isFalse);
+    expect(h.engine.playerPath, isNull);
+  });
+
+  test('shutdown memfinalisasi rekaman yang berjalan', () async {
+    h = Harness();
+    await h.controller.initialize();
+    await h.controller.startRecording();
+    h.engine.advance(const Duration(seconds: 3));
+    await h.controller.shutdown();
+    expect(h.engine.state, EngineState.idle);
+    expect((await h.repository.list()).single.duration, const Duration(seconds: 3));
+  });
+}

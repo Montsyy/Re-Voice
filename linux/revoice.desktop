@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Revoice
+GenericName=Perekam Suara
+Comment=Perekam suara dengan efek Gain, Noise Gate, dan Compressor real-time
+Exec=revoice
+Icon=com.montsyy.revoice
+Terminal=false
+Categories=AudioVideo;Audio;Recorder;
+Keywords=record;voice;audio;microphone;rekam;suara;
+StartupWMClass=com.montsyy.revoice
