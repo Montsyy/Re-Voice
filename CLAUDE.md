@@ -46,16 +46,22 @@ File pendukung tambahan:
 - `native/src/resampler.cpp`: resampler streaming windowed-sinc (Kaiser, 64 tap) untuk NS dan transkrip.
 - `native/src/audio_sinks.cpp`: antarmuka `AudioSink` untuk rekam dan ekspor ke WAV, FLAC, dan Ogg Opus.
 - `native/src/ogg_opus_decoder.cpp`: decoder kustom miniaudio untuk Ogg Opus (pemutar, info, peaks, trim, transkrip file).
-- `native/src/transcriber.cpp`: worker transkrip. Audio mono dari thread writer masuk ring 30 detik tanpa blokir, di-resample ke 16 kHz, dipotong di jeda hening pertama (>= 500 ms setelah >= 2,5 detik) atau di jendela 200 ms tersunyi pada 8..12 detik, chunk hening dilewati, teks sebelumnya menjadi prompt.
-- `native/src/whisper_recognizer.cpp`: implementasi `SpeechRecognizer` di atas whisper.cpp (FetchContent `REVOICE_WHISPER_TAG`), pemuatan model lewat path UTF-8, cek CPU (AVX2 di x86-64).
-- `native/tests/test_transcriber.cpp`: test pemotongan chunk dan siklus sesi dengan recognizer palsu.
+- `native/src/transcriber.cpp`: worker transkrip. Audio mono dari thread writer masuk ring 30 detik tanpa blokir, di-resample ke 16 kHz, lalu disegmentasi oleh Silero VAD (jendela 512 sampel, ambang 0,5/0,35): ujaran berakhir setelah hening 500 ms (900 ms untuk ujaran pendek), maksimal 10 detik (langsung) atau 25 detik (file) dengan potongan di probabilitas terendah. Tanpa VAD dipakai potongan berbasis energi. Chunk dinormalisasi ke puncak 0,7, prompt berisi kalimat jangkar bahasa plus teks berkepercayaan tinggi sebelumnya, dan segmen difilter (`transcript_filter`, kepercayaan < 0,4, pengulangan).
+- `native/src/whisper_recognizer.cpp`: implementasi `SpeechRecognizer` dan `VoiceDetector` (Silero VAD) di atas whisper.cpp (FetchContent `REVOICE_WHISPER_TAG`), pemuatan model lewat path UTF-8, cek CPU (AVX2 di x86-64). Mode langsung: greedy, `audio_ctx` adaptif, fallback suhu 0,4. Mode file: beam search 5.
+- `native/tests/test_transcriber.cpp`: test pemotongan chunk, segmentasi VAD, filter halusinasi, dan siklus sesi dengan recognizer palsu.
+- `native/src/transcript_filter.cpp`: pembersih teks transkrip (pengulangan frasa, huruf non-Latin, halusinasi umum, baris kredit subtitle) dan prompt jangkar per bahasa.
+- `native/cmake/embed_binary.cmake`: mengubah model Silero VAD (`for-tests-silero-v6.2.0-ggml.bin` dari whisper.cpp, MIT) menjadi array C++ yang ditanam ke `audio_engine` (`REVOICE_HAVE_VAD_MODEL`).
+- `native/src/equalizer.cpp`: EQ parametrik 5 band (biquad RBJ: low shelf, tiga peak, high shelf), target di-smooth per sub-blok 32 sampel selama 20 ms, `BypassFader` untuk ON/OFF.
+- `native/src/monitor_buffer.cpp`: ring SPSC 500 ms dari callback capture ke callback playback monitor, priming 20 ms, trim bila melebihi 60 ms, ramp volume 10 ms, dan pengaman feedback (puncak >= 0,89 selama 400 ms mematikan monitor).
+- `android/app/src/main/kotlin/com/montsyy/revoice/AudioRouting.kt`: daftar input (`AudioManager.getDevices`), deteksi headphone, rute Bluetooth SCO/LE (`setCommunicationDevice` di API 31+, `startBluetoothSco` sebelumnya), dan callback perubahan perangkat.
+- `lib/ui/input_monitor_card.dart`, `lib/ui/equalizer_editor.dart`: kartu pilih input dan monitoring headphone, editor EQ dengan kurva respons.
 - `native/third_party/rnnoise_compat/os_support.h`: header kompatibilitas agar RNNoise terbangun di ARM.
 - `lib/state/transcript.dart`: model transkrip, SRT/teks, dan sidecar `<audio>.transcript.json`.
 - `lib/state/transcription_controller.dart`, `transcription_settings.dart`, `model_downloader.dart`: unduh model Whisper (file `.part`, cek magic ggml), muat model, sesi langsung dan file, simpan sidecar.
 - `lib/ui/transcript_ui.dart`, `lib/ui/trim_editor_page.dart`: kartu transkrip langsung, halaman transkrip (salin, ekspor .txt/.srt), editor pangkas.
 
 ### Urutan Signal Chain
-`Mic Input -> [ON/OFF] High-Pass -> [ON/OFF] Gain -> [ON/OFF] Noise Suppression -> [ON/OFF] Noise Gate -> [ON/OFF] Compressor -> File Writer (WAV/FLAC/Opus) & Real-time Visualizer`
+`Mic Input -> [ON/OFF] High-Pass -> [ON/OFF] Gain -> [ON/OFF] Noise Suppression -> [ON/OFF] Noise Gate -> [ON/OFF] Equalizer -> [ON/OFF] Compressor -> File Writer (WAV/FLAC/Opus) & Real-time Visualizer & [ON/OFF] Monitor Headphone`
 
 Thread writer juga mengirim downmix mono ke `Transcriber` (non-blocking) bila transkrip langsung aktif dan model siap.
 
@@ -65,6 +71,7 @@ Thread writer juga mengirim downmix mono ke `Transcriber` (non-blocking) bila tr
 | Gain | Gain | -20 dB s/d +24 dB | 0 dB (ON) |
 | Noise Suppression | Kekuatan | 0..100% | 100% (OFF) |
 | Noise Gate | Threshold / Attack / Hold / Release | -80..0 dB / 1..100 ms / 10..500 ms / 10..1000 ms | -50 dB / 5 / 80 / 150 ms (OFF) |
+| Equalizer | Band 0 low shelf / 1..3 peak / 4 high shelf: Frekuensi, Gain, Q | 30..500, 60..1000, 200..5000, 1000..12000, 2000..18000 Hz / -15..+15 dB / Q 0.3..2 (shelf), 0.3..8 (peak) | 100, 250, 1000, 3500, 8000 Hz / 0 dB / 0.71 (shelf), 1.0 (peak) (OFF) |
 | Compressor | Threshold / Ratio / Attack / Release / Makeup | -60..0 dB / 1:1..20:1 / 1..100 ms / 10..1000 ms / 0..+24 dB | -18 dB / 3:1 / 10 / 120 ms / 0 dB (OFF) |
 
 Tabel parameter tunggal ada di `native/src/dsp_chain.cpp` (`makeParamSpecs`) dan dicerminkan oleh `EngineParam` di `lib/ffi/audio_bindings.dart`. Test `test/native_engine_test.dart` memastikan keduanya identik; ubah keduanya bersamaan.
@@ -79,6 +86,7 @@ Aturan untuk semua kode yang berjalan di audio callback (`onData` di `audio_engi
   - Audio ke disk: `record_ring` (4 detik), dikuras thread writer setiap 5 ms; frame yang tidak muat dihitung di `dropped_frames`, tidak pernah memblokir.
   - Disk ke transkrip: thread writer mendorong mono ke ring `Transcriber` dengan `push` non-blocking; audio yang tidak muat dihitung di `dropped_ms`. Inferensi whisper berjalan di thread worker sendiri, tidak pernah di callback.
   - Audio ke UI: meter dipublikasikan lewat atomic, waveform lewat `waveform_ring` (100 titik per detik).
+  - Capture ke monitor: `MonitorBuffer` (ring SPSC 500 ms) diisi callback capture setelah chain, dikuras callback playback monitor (device miniaudio terpisah, perangkat output default, f32). Callback playback tidak boleh mengalokasikan atau mengunci; underrun diisi nol lalu priming ulang. Monitor hanya dibuat ulang saat capture berhenti (`prepare` di `startCapture`), sedangkan ON/OFF memakai `resetConsumer` dan flag atomic. Status feedback hanya direset lewat OFF lalu ON dari UI.
 - **Bypass tanpa klik.** Setiap ON/OFF efek memakai `BypassFader` (crossfade linear 10 ms); perubahan parameter gain dan makeup memakai `LinearSmoother` 20 ms. Saat bypass penuh, sinyal bit-exact passthrough.
 - **Denormal.** `ScopedNoDenormals` mengaktifkan FTZ/DAZ (SSE, AArch64 FPCR, ARMv7 FPSCR) selama pemrosesan blok.
 - **Keamanan numerik.** Nilai non-finite ditolak di `ParameterBank`; detektor dan envelope dijepit agar tidak menghasilkan NaN/Inf.

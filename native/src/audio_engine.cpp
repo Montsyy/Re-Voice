@@ -17,6 +17,7 @@
 #include "audio_sinks.h"
 #include "dsp_chain.h"
 #include "miniaudio.h"
+#include "monitor_buffer.h"
 #include "spsc_ring_buffer.h"
 #include "transcriber.h"
 #include "whisper_recognizer.h"
@@ -32,6 +33,8 @@ constexpr uint32_t kMinSampleRate = 8000;
 constexpr uint32_t kMaxSampleRate = 192000;
 constexpr auto kWriterIdleSleep = std::chrono::milliseconds(5);
 constexpr auto kCallbackWaitTimeout = std::chrono::milliseconds(500);
+constexpr uint32_t kMonitorTargetMs = 20;
+constexpr uint32_t kMonitorMaxMs = 60;
 
 struct DeviceEntry {
   ma_device_id id;
@@ -79,6 +82,13 @@ struct rv_engine {
   std::atomic<bool> writer_stop{false};
 
   std::unique_ptr<revoice::AudioPlayer> player;
+
+  ma_device monitor_device{};
+  bool monitor_device_ready = false;
+  bool monitor_wanted = false;
+  float monitor_gain_db = 0.0f;
+  std::atomic<int32_t> monitor_error{RV_OK};
+  revoice::dsp::MonitorBuffer monitor;
 
   revoice::Transcriber transcriber;
   std::mutex transcribe_mutex;
@@ -171,6 +181,7 @@ void onData(ma_device* device, void* output, const void* input, ma_uint32 frame_
       std::memcpy(block, in + static_cast<std::size_t>(offset) * ch, sizeof(float) * n * ch);
       e->chain.process(block, static_cast<int>(n), e->params);
       pushWaveform(*e, block, n);
+      e->monitor.push(block, n);
       if (recording) {
         pushRecording(*e, block, n);
       }
@@ -178,6 +189,15 @@ void onData(ma_device* device, void* output, const void* input, ma_uint32 frame_
     }
   }
   e->callback_count.fetch_add(1, std::memory_order_release);
+}
+
+void onMonitorData(ma_device* device, void* output, const void* input, ma_uint32 frame_count) {
+  (void)input;
+  auto* e = static_cast<rv_engine*>(device->pUserData);
+  if (e == nullptr || output == nullptr) {
+    return;
+  }
+  e->monitor.pull(static_cast<float*>(output), frame_count);
 }
 
 void onNotification(const ma_device_notification* notification) {
@@ -309,12 +329,62 @@ int32_t stopRecordingInternal(rv_engine& e) {
   return closed ? RV_OK : RV_ERROR_FILE_WRITE;
 }
 
+void stopMonitorInternal(rv_engine& e) {
+  e.monitor.stop();
+  if (e.monitor_device_ready) {
+    ma_device_uninit(&e.monitor_device);
+    e.monitor_device_ready = false;
+  }
+}
+
+int32_t startMonitorInternal(rv_engine& e) {
+  if (!e.device_ready) {
+    return RV_OK;
+  }
+  if (e.monitor_device_ready) {
+    if (!e.monitor.feeding() && !e.monitor.tripped()) {
+      e.monitor.start(e.monitor_gain_db);
+    } else {
+      e.monitor.setGainDb(e.monitor_gain_db);
+    }
+    return RV_OK;
+  }
+  e.monitor.resetConsumer();
+  ma_device_config config = ma_device_config_init(ma_device_type_playback);
+  config.playback.pDeviceID = nullptr;
+  config.playback.format = ma_format_f32;
+  config.playback.channels = e.channels;
+  config.playback.shareMode = ma_share_mode_shared;
+  config.sampleRate = e.sample_rate;
+  config.periodSizeInMilliseconds = kPeriodMs;
+  config.performanceProfile = ma_performance_profile_low_latency;
+  config.dataCallback = onMonitorData;
+  config.pUserData = &e;
+  config.wasapi.usage = ma_wasapi_usage_pro_audio;
+  config.pulse.pStreamNamePlayback = "Revoice Monitor";
+  config.aaudio.usage = ma_aaudio_usage_media;
+  if (ma_device_init(&e.context, &config, &e.monitor_device) != MA_SUCCESS) {
+    e.monitor_error.store(RV_ERROR_DEVICE, std::memory_order_release);
+    return RV_ERROR_DEVICE;
+  }
+  e.monitor_device_ready = true;
+  e.monitor.start(e.monitor_gain_db);
+  if (ma_device_start(&e.monitor_device) != MA_SUCCESS) {
+    stopMonitorInternal(e);
+    e.monitor_error.store(RV_ERROR_DEVICE, std::memory_order_release);
+    return RV_ERROR_DEVICE;
+  }
+  e.monitor_error.store(RV_OK, std::memory_order_release);
+  return RV_OK;
+}
+
 int32_t stopEngineInternal(rv_engine& e) {
   int32_t result = RV_OK;
   const int32_t state = e.state.load(std::memory_order_acquire);
   if (state == RV_STATE_RECORDING || state == RV_STATE_PAUSED) {
     result = stopRecordingInternal(e);
   }
+  stopMonitorInternal(e);
   if (e.device_ready) {
     ma_device_uninit(&e.device);
     e.device_ready = false;
@@ -437,26 +507,12 @@ int32_t rv_engine_device_is_default(rv_engine* engine, int32_t index) {
   return engine->devices[static_cast<std::size_t>(index)].is_default ? 1 : 0;
 }
 
-int32_t rv_engine_start(rv_engine* engine, int32_t device_index, uint32_t sample_rate, uint32_t channels) {
-  if (engine == nullptr) {
-    return RV_ERROR_INVALID_ARGUMENT;
-  }
-  rv_engine& e = *engine;
-  if (e.state.load(std::memory_order_acquire) != RV_STATE_IDLE || e.device_ready) {
-    return RV_ERROR_INVALID_STATE;
-  }
-  if (channels < 1 || channels > RV_MAX_CHANNELS) {
-    return RV_ERROR_INVALID_ARGUMENT;
-  }
-  if (sample_rate != 0 && (sample_rate < kMinSampleRate || sample_rate > kMaxSampleRate)) {
-    return RV_ERROR_INVALID_ARGUMENT;
-  }
-  if (device_index < RV_DEFAULT_DEVICE || device_index >= static_cast<int32_t>(e.devices.size())) {
-    return RV_ERROR_INVALID_ARGUMENT;
-  }
+namespace {
+
+int32_t startCapture(rv_engine& e, const ma_device_id* device_id, uint32_t sample_rate, uint32_t channels) {
   try {
     ma_device_config config = ma_device_config_init(ma_device_type_capture);
-    config.capture.pDeviceID = device_index >= 0 ? &e.devices[static_cast<std::size_t>(device_index)].id : nullptr;
+    config.capture.pDeviceID = device_id;
     config.capture.format = ma_format_f32;
     config.capture.channels = channels;
     config.capture.shareMode = ma_share_mode_shared;
@@ -487,6 +543,7 @@ int32_t rv_engine_start(rv_engine* engine, int32_t device_index, uint32_t sample
     e.recorded_frames.store(0, std::memory_order_relaxed);
     e.dropped_frames.store(0, std::memory_order_relaxed);
     e.last_error.store(RV_OK, std::memory_order_relaxed);
+    e.monitor.prepare(e.sample_rate, e.channels, kMonitorTargetMs, kMonitorMaxMs);
 
     if (ma_device_start(&e.device) != MA_SUCCESS) {
       ma_device_uninit(&e.device);
@@ -495,6 +552,9 @@ int32_t rv_engine_start(rv_engine* engine, int32_t device_index, uint32_t sample
     }
     e.device_running.store(true, std::memory_order_release);
     e.state.store(RV_STATE_MONITORING, std::memory_order_release);
+    if (e.monitor_wanted) {
+      startMonitorInternal(e);
+    }
     return RV_OK;
   } catch (const std::bad_alloc&) {
     if (e.device_ready) {
@@ -507,6 +567,76 @@ int32_t rv_engine_start(rv_engine* engine, int32_t device_index, uint32_t sample
       ma_device_uninit(&e.device);
       e.device_ready = false;
     }
+    return RV_ERROR_UNKNOWN;
+  }
+}
+
+int32_t validateStart(const rv_engine& e, uint32_t sample_rate, uint32_t channels) {
+  if (e.state.load(std::memory_order_acquire) != RV_STATE_IDLE || e.device_ready) {
+    return RV_ERROR_INVALID_STATE;
+  }
+  if (channels < 1 || channels > RV_MAX_CHANNELS) {
+    return RV_ERROR_INVALID_ARGUMENT;
+  }
+  if (sample_rate != 0 && (sample_rate < kMinSampleRate || sample_rate > kMaxSampleRate)) {
+    return RV_ERROR_INVALID_ARGUMENT;
+  }
+  return RV_OK;
+}
+
+}
+
+int32_t rv_engine_start(rv_engine* engine, int32_t device_index, uint32_t sample_rate, uint32_t channels) {
+  if (engine == nullptr) {
+    return RV_ERROR_INVALID_ARGUMENT;
+  }
+  rv_engine& e = *engine;
+  const int32_t valid = validateStart(e, sample_rate, channels);
+  if (valid != RV_OK) {
+    return valid;
+  }
+  if (device_index < RV_DEFAULT_DEVICE || device_index >= static_cast<int32_t>(e.devices.size())) {
+    return RV_ERROR_INVALID_ARGUMENT;
+  }
+  const ma_device_id* id = device_index >= 0 ? &e.devices[static_cast<std::size_t>(device_index)].id : nullptr;
+  return startCapture(e, id, sample_rate, channels);
+}
+
+int32_t rv_engine_start_platform_device(rv_engine* engine, int32_t platform_device_id, uint32_t sample_rate,
+                                        uint32_t channels) {
+  if (engine == nullptr || platform_device_id <= 0) {
+    return RV_ERROR_INVALID_ARGUMENT;
+  }
+  rv_engine& e = *engine;
+  const int32_t valid = validateStart(e, sample_rate, channels);
+  if (valid != RV_OK) {
+    return valid;
+  }
+  if (!e.context_ready || e.context.backend != ma_backend_aaudio) {
+    return RV_ERROR_UNSUPPORTED;
+  }
+  ma_device_id id;
+  std::memset(&id, 0, sizeof(id));
+  id.aaudio = platform_device_id;
+  return startCapture(e, &id, sample_rate, channels);
+}
+
+int32_t rv_engine_set_monitor(rv_engine* engine, int32_t enabled, float gain_db) {
+  if (engine == nullptr || !std::isfinite(gain_db)) {
+    return RV_ERROR_INVALID_ARGUMENT;
+  }
+  rv_engine& e = *engine;
+  try {
+    e.monitor_gain_db = std::clamp(gain_db, -40.0f, 12.0f);
+    if (enabled == 0) {
+      e.monitor_wanted = false;
+      stopMonitorInternal(e);
+      e.monitor_error.store(RV_OK, std::memory_order_release);
+      return RV_OK;
+    }
+    e.monitor_wanted = true;
+    return startMonitorInternal(e);
+  } catch (...) {
     return RV_ERROR_UNKNOWN;
   }
 }
@@ -656,6 +786,20 @@ int32_t rv_engine_get_snapshot(rv_engine* engine, rv_snapshot* out_snapshot) {
   s.gate_open = meters.gate_open ? 1 : 0;
   s.clipped = meters.clipped ? 1 : 0;
   s.last_error = e.last_error.load(std::memory_order_acquire);
+  if (!e.monitor_wanted) {
+    s.monitor_state = RV_MONITOR_OFF;
+  } else if (e.monitor.tripped()) {
+    s.monitor_state = RV_MONITOR_FEEDBACK;
+  } else if (e.monitor_error.load(std::memory_order_acquire) != RV_OK) {
+    s.monitor_state = RV_MONITOR_ERROR;
+  } else if (e.monitor_device_ready && e.monitor.feeding()) {
+    s.monitor_state = RV_MONITOR_RUNNING;
+  } else {
+    s.monitor_state = RV_MONITOR_OFF;
+  }
+  s.monitor_latency_ms = s.monitor_state == RV_MONITOR_RUNNING && e.sample_rate > 0
+                             ? static_cast<int32_t>(e.monitor.latencyFrames() * 1000u / e.sample_rate + kPeriodMs)
+                             : 0;
   s.reserved = 0;
   *out_snapshot = s;
   return RV_OK;
@@ -1025,7 +1169,7 @@ int32_t rv_engine_transcribe_file(rv_engine* engine, const char* path_utf8, cons
     if (e.file_feeder.joinable()) {
       e.file_feeder.join();
     }
-    if (!e.transcriber.begin(info.sample_rate, lang)) {
+    if (!e.transcriber.begin(info.sample_rate, lang, false)) {
       return RV_ERROR_INVALID_STATE;
     }
     e.file_feeder = std::thread([&e, path] {

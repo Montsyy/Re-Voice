@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../ffi/audio_bindings.dart';
+
 enum MicPermissionStatus { granted, denied, permanentlyDenied }
 
 enum RemoteAction {
@@ -32,6 +34,12 @@ abstract interface class PlatformBridge {
   Future<void> stopRecordingService();
   Stream<RemoteAction> get remoteActions;
   Future<RemoteAction?> takePendingRemoteAction();
+  bool get supportsInputSelection;
+  Future<List<InputDevice>> listAudioInputs();
+  Future<bool?> hasHeadphoneOutput();
+  Future<bool> prepareAudioInput(InputDevice device);
+  Future<void> releaseAudioInput();
+  Stream<void> get audioDevicesChanged;
 }
 
 class DefaultPlatformBridge implements PlatformBridge {
@@ -45,11 +53,100 @@ class DefaultPlatformBridge implements PlatformBridge {
 
   final bool _isAndroid;
   final StreamController<RemoteAction> _remoteActions = StreamController<RemoteAction>.broadcast();
+  final StreamController<void> _devicesChanged = StreamController<void>.broadcast();
 
   @override
   Stream<RemoteAction> get remoteActions => _remoteActions.stream;
 
+  @override
+  Stream<void> get audioDevicesChanged => _devicesChanged.stream;
+
+  @override
+  bool get supportsInputSelection => _isAndroid;
+
+  @override
+  Future<List<InputDevice>> listAudioInputs() async {
+    if (!_isAndroid) {
+      return const [];
+    }
+    try {
+      final raw = await channel.invokeListMethod<Object?>('listAudioInputs') ?? const [];
+      return parseAudioInputs(raw);
+    } on Object catch (error) {
+      debugPrint('listAudioInputs gagal: $error');
+      return const [];
+    }
+  }
+
+  static List<InputDevice> parseAudioInputs(List<Object?> raw) {
+    final devices = <InputDevice>[];
+    for (final entry in raw) {
+      if (entry is! Map) {
+        continue;
+      }
+      final id = entry['id'];
+      final name = entry['name'];
+      if (id is! int || id <= 0 || name is! String || name.isEmpty) {
+        continue;
+      }
+      final kind = InputKind.fromName(entry['kind'] as String?);
+      devices.add(
+        InputDevice(
+          index: devices.length,
+          name: name,
+          isDefault: kind == InputKind.builtIn && !devices.any((d) => d.kind == InputKind.builtIn),
+          platformId: id,
+          kind: kind,
+        ),
+      );
+    }
+    return devices;
+  }
+
+  @override
+  Future<bool?> hasHeadphoneOutput() async {
+    if (!_isAndroid) {
+      return null;
+    }
+    try {
+      return await channel.invokeMethod<bool>('hasHeadphoneOutput');
+    } on Object catch (error) {
+      debugPrint('hasHeadphoneOutput gagal: $error');
+      return null;
+    }
+  }
+
+  @override
+  Future<bool> prepareAudioInput(InputDevice device) async {
+    final id = device.platformId;
+    if (!_isAndroid || id == null) {
+      return true;
+    }
+    try {
+      return await channel.invokeMethod<bool>('prepareAudioInput', {'id': id}) ?? false;
+    } on Object catch (error) {
+      debugPrint('prepareAudioInput gagal: $error');
+      return false;
+    }
+  }
+
+  @override
+  Future<void> releaseAudioInput() async {
+    if (!_isAndroid) {
+      return;
+    }
+    try {
+      await channel.invokeMethod<bool>('releaseAudioInput');
+    } on Object catch (error) {
+      debugPrint('releaseAudioInput gagal: $error');
+    }
+  }
+
   Future<Object?> _onMethodCall(MethodCall call) async {
+    if (call.method == 'audioDevicesChanged') {
+      _devicesChanged.add(null);
+      return null;
+    }
     if (call.method == 'remoteAction') {
       final action = RemoteAction.parse(call.arguments);
       if (action != null) {

@@ -12,6 +12,7 @@
 
 #include "audio_engine.h"
 #include "transcriber.h"
+#include "transcript_filter.h"
 
 namespace {
 
@@ -35,13 +36,14 @@ struct ChunkRecord {
   double rms = 0.0;
   std::string language;
   std::string prompt;
+  bool live = true;
 };
 
 class FakeRecognizer final : public revoice::SpeechRecognizer {
  public:
   explicit FakeRecognizer(int delay_ms = 0, bool fail = false) : delay_ms_(delay_ms), fail_(fail) {}
 
-  bool recognize(const float* samples, std::size_t count, const std::string& language, const std::string& prompt,
+  bool recognize(const float* samples, std::size_t count, const revoice::RecognizeOptions& options,
                  const std::function<bool()>& aborted, std::vector<revoice::TranscriptSegment>& out) override {
     double energy = 0.0;
     for (std::size_t i = 0; i < count; ++i) {
@@ -58,8 +60,9 @@ class FakeRecognizer final : public revoice::SpeechRecognizer {
     ChunkRecord record;
     record.samples = count;
     record.rms = std::sqrt(energy / static_cast<double>(std::max<std::size_t>(1, count)));
-    record.language = language;
-    record.prompt = prompt;
+    record.language = options.language;
+    record.prompt = options.prompt;
+    record.live = options.live;
     chunks_.push_back(record);
     if (fail_) {
       return false;
@@ -96,6 +99,78 @@ class FakeRecognizer final : public revoice::SpeechRecognizer {
   int delay_ms_;
   bool fail_;
   mutable std::mutex mutex_;
+  std::vector<ChunkRecord> chunks_;
+};
+
+class FakeDetector final : public revoice::VoiceDetector {
+ public:
+  std::size_t windowSamples() const override { return 512; }
+  void reset() override { ++resets; }
+  bool detect(const float* samples, std::size_t windows, float* probabilities) override {
+    for (std::size_t w = 0; w < windows; ++w) {
+      double energy = 0.0;
+      for (std::size_t i = 0; i < 512; ++i) {
+        const double v = samples[w * 512 + i];
+        energy += v * v;
+      }
+      probabilities[w] = std::sqrt(energy / 512.0) > 0.01 ? 0.95f : 0.05f;
+    }
+    calls += windows;
+    return true;
+  }
+
+  int resets = 0;
+  std::size_t calls = 0;
+};
+
+class ScriptedRecognizer final : public revoice::SpeechRecognizer {
+ public:
+  struct Reply {
+    std::string text;
+    float confidence;
+  };
+
+  explicit ScriptedRecognizer(std::vector<std::vector<Reply>> replies, bool with_detector)
+      : replies_(std::move(replies)), with_detector_(with_detector) {}
+
+  bool recognize(const float* samples, std::size_t count, const revoice::RecognizeOptions& options,
+                 const std::function<bool()>&, std::vector<revoice::TranscriptSegment>& out) override {
+    float peak = 0.0f;
+    for (std::size_t i = 0; i < count; ++i) {
+      peak = std::max(peak, std::fabs(samples[i]));
+    }
+    ChunkRecord record;
+    record.samples = count;
+    record.rms = peak;
+    record.language = options.language;
+    record.prompt = options.prompt;
+    record.live = options.live;
+    const std::size_t index = chunks_.size();
+    chunks_.push_back(record);
+    if (index < replies_.size()) {
+      int64_t at = 0;
+      for (const Reply& reply : replies_[index]) {
+        revoice::TranscriptSegment segment;
+        segment.start_ms = at;
+        segment.end_ms = at + 400;
+        at += 400;
+        segment.text = reply.text;
+        segment.confidence = reply.confidence;
+        out.push_back(segment);
+      }
+    }
+    return true;
+  }
+
+  revoice::VoiceDetector* voiceDetector() override { return with_detector_ ? &detector : nullptr; }
+
+  const std::vector<ChunkRecord>& chunks() const { return chunks_; }
+
+  FakeDetector detector;
+
+ private:
+  std::vector<std::vector<Reply>> replies_;
+  bool with_detector_;
   std::vector<ChunkRecord> chunks_;
 };
 
@@ -182,8 +257,9 @@ void testBurstsSplitAtSilence() {
       CHECK(c.samples <= revoice::Transcriber::kRate * revoice::Transcriber::kMaxChunkMs / 1000);
     }
     if (chunks.size() >= 2) {
-      CHECK(chunks[0].prompt.empty());
-      CHECK(chunks[1].prompt == "kata 1");
+      CHECK(chunks[0].prompt == revoice::languagePrompt("id"));
+      CHECK(chunks[1].prompt == revoice::languagePrompt("id") + " kata 1");
+      CHECK(chunks[0].live);
     }
     const revoice::TranscriberStatus status = transcriber.status();
     CHECK(status.last_error == RV_OK);
@@ -331,6 +407,111 @@ void testDestroyWhileActive() {
   CHECK(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(3000));
 }
 
+
+void testVoiceDetectorSegments() {
+  for (const bool live : {true, false}) {
+    revoice::Transcriber transcriber;
+    auto scripted = std::make_shared<ScriptedRecognizer>(std::vector<std::vector<ScriptedRecognizer::Reply>>{}, true);
+    CHECK(transcriber.setRecognizer(scripted));
+    CHECK(transcriber.begin(48000, "id", live));
+    const std::vector<Burst> bursts = {{1.0, 3.6}, {5.5, 7.8}, {10.0, 10.1}, {12.0, 14.5}};
+    feed(transcriber, makeSignal(48000, 16.0, bursts, 0.0005), 48000, false);
+    transcriber.finish();
+    CHECK(transcriber.waitIdle(20000));
+    CHECK(scripted->detector.resets == 1);
+    CHECK(scripted->detector.calls >= 490u);
+    const auto& chunks = scripted->chunks();
+    CHECK(chunks.size() == 3);
+    for (const ChunkRecord& c : chunks) {
+      CHECK(c.live == live);
+      CHECK(c.samples >= revoice::Transcriber::kRate * 11 / 10);
+      CHECK(c.samples <= revoice::Transcriber::kRate * 4);
+      CHECK(c.rms > 0.6 && c.rms < 0.75);
+    }
+    CHECK(transcriber.status().processed_ms >= 15900u);
+  }
+}
+
+void testVoiceDetectorLongSpeech() {
+  for (const bool live : {true, false}) {
+    revoice::Transcriber transcriber;
+    auto scripted = std::make_shared<ScriptedRecognizer>(std::vector<std::vector<ScriptedRecognizer::Reply>>{}, true);
+    CHECK(transcriber.setRecognizer(scripted));
+    CHECK(transcriber.begin(16000, "en", live));
+    feed(transcriber, makeSignal(16000, 52.0, {{0.0, 52.0}}, 0.0005), 16000, false);
+    transcriber.finish();
+    CHECK(transcriber.waitIdle(20000));
+    const revoice::ChunkPolicy& policy = live ? revoice::Transcriber::kLivePolicy : revoice::Transcriber::kFilePolicy;
+    const std::size_t max_samples = revoice::Transcriber::kRate * policy.max_chunk_ms / 1000;
+    const auto& chunks = scripted->chunks();
+    std::size_t total = 0;
+    for (std::size_t i = 0; i < chunks.size(); ++i) {
+      CHECK(chunks[i].samples <= max_samples);
+      if (i + 1 < chunks.size()) {
+        CHECK(chunks[i].samples >= max_samples * 2 / 3 - 512);
+      }
+      CHECK(chunks[i].prompt.empty());
+      total += chunks[i].samples;
+    }
+    CHECK(chunks.size() == (live ? 6u : 3u));
+    CHECK(std::fabs(static_cast<double>(total) - 52.0 * revoice::Transcriber::kRate) < 64.0);
+  }
+}
+
+void testHallucinationFilters() {
+  using Reply = ScriptedRecognizer::Reply;
+  std::vector<std::vector<Reply>> replies = {
+      {{"Selamat pagi semuanya.", 0.9f}, {"Terima kasih.", 0.5f}},
+      {{"rapat rapat rapat rapat rapat dimulai", 0.8f}, {"\xd0\xb3\xd0\xbb\xd1\x83\xd0\xb1 film", 0.7f}},
+      {{"film", 0.9f}, {"suara pelan sekali", 0.2f}},
+      {{"Subtitle by Amara.org", 0.95f}, {"Terima kasih.", 0.9f}},
+  };
+  revoice::Transcriber transcriber;
+  auto scripted = std::make_shared<ScriptedRecognizer>(replies, false);
+  CHECK(transcriber.setRecognizer(scripted));
+  CHECK(transcriber.begin(16000, "id", true));
+  const std::vector<Burst> bursts = {{0.5, 3.0}, {4.0, 6.5}, {7.5, 10.0}, {11.0, 13.5}};
+  feed(transcriber, makeSignal(16000, 14.5, bursts, 0.0005), 16000, false);
+  transcriber.finish();
+  CHECK(transcriber.waitIdle(20000));
+  const auto segments = segmentsOf(transcriber);
+  CHECK(segments.size() == 4);
+  if (segments.size() == 4) {
+    CHECK(segments[0].text == "Selamat pagi semuanya.");
+    CHECK(segments[1].text == "rapat dimulai");
+    CHECK(segments[2].text == "film");
+    CHECK(segments[3].text == "Terima kasih.");
+  }
+  const auto& chunks = scripted->chunks();
+  CHECK(chunks.size() == 4);
+  if (chunks.size() == 4) {
+    const std::string anchor = revoice::languagePrompt("id");
+    CHECK(chunks[0].prompt == anchor);
+    CHECK(chunks[1].prompt == anchor + " Selamat pagi semuanya.");
+    CHECK(chunks[3].prompt == anchor + " Selamat pagi semuanya. rapat dimulai film");
+  }
+}
+
+void testFilterHelpers() {
+  CHECK(revoice::collapseRepeats("banyak banyak banyak banyak") == "banyak");
+  CHECK(revoice::collapseRepeats("kata-kata kita sama sama") == "kata-kata kita sama sama");
+  CHECK(revoice::collapseRepeats("Terima kasih kerana kita. Terima kasih kerana kita. Oke") == "Terima kasih kerana kita. Oke");
+  CHECK(revoice::collapseRepeats("a b c a b c") == "a b c");
+  CHECK(revoice::collapseRepeats("") == "");
+  CHECK(revoice::removeForeignScript("nutzen film \xd0\xb3\xd0\xbb\xd1\x83\xd0\xb1.", "id") == "nutzen film");
+  CHECK(revoice::removeForeignScript("caf\xc3\xa9 \xe2\x80\x94 ok", "id") == "caf\xc3\xa9 \xe2\x80\x94 ok");
+  CHECK(revoice::removeForeignScript("\xe6\x97\xa5\xe6\x9c\xac", "ja") == "\xe6\x97\xa5\xe6\x9c\xac");
+  CHECK(revoice::removeForeignScript("\xe6\x97\xa5\xe6\x9c\xac", "en").empty());
+  CHECK(revoice::isKnownHallucination("Terima kasih!"));
+  CHECK(revoice::isKnownHallucination("Thanks for watching."));
+  CHECK(revoice::isCreditLine("Subtitle oleh tim"));
+  CHECK(!revoice::isCreditLine("Subtitle filmnya bagus"));
+  CHECK(!revoice::isKnownHallucination("Terima kasih atas kerja kerasnya"));
+  CHECK(revoice::normalizedForCompare("  Halo,   Dunia! ") == "halo dunia");
+  CHECK(!revoice::languagePrompt("id").empty());
+  CHECK(revoice::languagePrompt("en").empty());
+}
+
 struct TestCase {
   const char* name;
   void (*run)();
@@ -348,6 +529,10 @@ int main() {
       {"overflow never blocks", testOverflowNeverBlocks},
       {"recognizer failure reported", testRecognizerFailureReported},
       {"destroy while active", testDestroyWhileActive},
+      {"voice detector segments", testVoiceDetectorSegments},
+      {"voice detector long speech", testVoiceDetectorLongSpeech},
+      {"hallucination filters", testHallucinationFilters},
+      {"filter helpers", testFilterHelpers},
   };
   int failed_tests = 0;
   for (const TestCase& test : tests) {

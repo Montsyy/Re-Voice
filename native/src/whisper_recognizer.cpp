@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <memory>
 #include <thread>
 
 #include "audio_engine.h"
@@ -18,6 +20,11 @@
 namespace revoice {
 
 #if defined(REVOICE_HAVE_WHISPER)
+
+#if defined(REVOICE_HAVE_VAD_MODEL)
+extern "C" const unsigned char revoice_silero_vad_model[];
+extern "C" const std::size_t revoice_silero_vad_model_size;
+#endif
 
 namespace {
 
@@ -41,14 +48,107 @@ bool isNoiseLabel(const std::string& text) {
          (first == '\xe2' && text.find("\xe2\x99\xaa") == 0);
 }
 
+class WhisperVoiceDetector final : public VoiceDetector {
+ public:
+  explicit WhisperVoiceDetector(whisper_vad_context* context) : context_(context) {}
+  ~WhisperVoiceDetector() override { whisper_vad_free(context_); }
+
+  std::size_t windowSamples() const override { return kWindow; }
+
+  void reset() override { whisper_vad_reset_state(context_); }
+
+  bool detect(const float* samples, std::size_t windows, float* probabilities) override {
+    if (windows == 0) {
+      return true;
+    }
+    if (!whisper_vad_detect_speech_no_reset(context_, samples, static_cast<int>(windows * kWindow))) {
+      return false;
+    }
+    const int available = whisper_vad_n_probs(context_);
+    const float* probs = whisper_vad_probs(context_);
+    if (probs == nullptr || available < static_cast<int>(windows)) {
+      return false;
+    }
+    std::memcpy(probabilities, probs, windows * sizeof(float));
+    return true;
+  }
+
+  static constexpr std::size_t kWindow = 512;
+
+ private:
+  whisper_vad_context* context_;
+};
+
+std::unique_ptr<VoiceDetector> createVoiceDetector() {
+#if defined(REVOICE_HAVE_VAD_MODEL)
+  struct MemoryReader {
+    const unsigned char* data;
+    std::size_t size;
+    std::size_t offset;
+  };
+  MemoryReader reader{revoice_silero_vad_model, revoice_silero_vad_model_size, 0};
+  whisper_model_loader loader{};
+  loader.context = &reader;
+  loader.read = [](void* ctx, void* output, std::size_t size) {
+    auto* r = static_cast<MemoryReader*>(ctx);
+    const std::size_t n = std::min(size, r->size - r->offset);
+    std::memcpy(output, r->data + r->offset, n);
+    r->offset += n;
+    return n;
+  };
+  loader.eof = [](void* ctx) {
+    auto* r = static_cast<MemoryReader*>(ctx);
+    return r->offset >= r->size;
+  };
+  loader.close = [](void*) {};
+  whisper_vad_context_params params = whisper_vad_default_context_params();
+  params.n_threads = 1;
+  params.use_gpu = false;
+  whisper_vad_context* context = whisper_vad_init_with_params(&loader, params);
+  if (context == nullptr) {
+    return nullptr;
+  }
+  return std::make_unique<WhisperVoiceDetector>(context);
+#else
+  return nullptr;
+#endif
+}
+
+float segmentConfidence(whisper_context* context, int segment) {
+  const int tokens = whisper_full_n_tokens(context, segment);
+  const whisper_token eot = whisper_token_eot(context);
+  double sum = 0.0;
+  int count = 0;
+  for (int t = 0; t < tokens; ++t) {
+    const whisper_token_data data = whisper_full_get_token_data(context, segment, t);
+    if (data.id >= eot) {
+      continue;
+    }
+    sum += data.p;
+    ++count;
+  }
+  return count > 0 ? static_cast<float>(sum / count) : 0.0f;
+}
+
+constexpr int kFullAudioContext = 1500;
+constexpr std::size_t kSamplesPerAudioContext = 320;
+constexpr int kAudioContextMargin = 64;
+
 class WhisperRecognizer final : public SpeechRecognizer {
  public:
-  WhisperRecognizer(whisper_context* context, int threads) : context_(context), threads_(threads) {}
-  ~WhisperRecognizer() override { whisper_free(context_); }
+  WhisperRecognizer(whisper_context* context, int threads, std::unique_ptr<VoiceDetector> detector)
+      : context_(context), threads_(threads), detector_(std::move(detector)) {}
+  ~WhisperRecognizer() override {
+    detector_.reset();
+    whisper_free(context_);
+  }
 
-  bool recognize(const float* samples, std::size_t count, const std::string& language, const std::string& prompt,
+  VoiceDetector* voiceDetector() override { return detector_.get(); }
+
+  bool recognize(const float* samples, std::size_t count, const RecognizeOptions& options,
                  const std::function<bool()>& aborted, std::vector<TranscriptSegment>& out) override {
-    whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+    whisper_full_params params =
+        whisper_full_default_params(options.live ? WHISPER_SAMPLING_GREEDY : WHISPER_SAMPLING_BEAM_SEARCH);
     params.n_threads = threads_;
     params.translate = false;
     params.no_context = true;
@@ -61,12 +161,16 @@ class WhisperRecognizer final : public SpeechRecognizer {
     params.suppress_blank = true;
     params.suppress_nst = true;
     params.temperature = 0.0f;
-    params.temperature_inc = 0.2f;
+    params.temperature_inc = options.live ? 0.4f : 0.2f;
     params.no_speech_thold = 0.6f;
-    params.greedy.best_of = 1;
-    params.language = language.empty() ? "auto" : language.c_str();
+    params.greedy.best_of = options.live ? 1 : 3;
+    params.beam_search.beam_size = 5;
+    if (options.live) {
+      params.audio_ctx = std::min(kFullAudioContext, static_cast<int>(count / kSamplesPerAudioContext) + kAudioContextMargin);
+    }
+    params.language = options.language.empty() ? "auto" : options.language.c_str();
     params.detect_language = false;
-    params.initial_prompt = prompt.empty() ? nullptr : prompt.c_str();
+    params.initial_prompt = options.prompt.empty() ? nullptr : options.prompt.c_str();
     const std::function<bool()>* abort_ptr = &aborted;
     params.abort_callback = [](void* user) { return (*static_cast<const std::function<bool()>*>(user))(); };
     params.abort_callback_user_data = const_cast<std::function<bool()>*>(abort_ptr);
@@ -88,13 +192,16 @@ class WhisperRecognizer final : public SpeechRecognizer {
       if (isNoiseLabel(value)) {
         continue;
       }
-      if (whisper_full_get_segment_no_speech_prob(context_, i) > 0.8f && value.size() < 16) {
+      const float no_speech = whisper_full_get_segment_no_speech_prob(context_, i);
+      const float confidence = segmentConfidence(context_, i);
+      if (no_speech > 0.6f && confidence < 0.6f) {
         continue;
       }
       TranscriptSegment segment;
       segment.start_ms = whisper_full_get_segment_t0(context_, i) * 10;
       segment.end_ms = whisper_full_get_segment_t1(context_, i) * 10;
       segment.text = std::move(value);
+      segment.confidence = confidence;
       out.push_back(std::move(segment));
     }
     return true;
@@ -103,6 +210,7 @@ class WhisperRecognizer final : public SpeechRecognizer {
  private:
   whisper_context* context_;
   int threads_;
+  std::unique_ptr<VoiceDetector> detector_;
 };
 
 }
@@ -189,7 +297,7 @@ std::shared_ptr<SpeechRecognizer> loadWhisperRecognizer(const std::string& model
   }
   const unsigned hardware = std::max(1u, std::thread::hardware_concurrency());
   const int chosen = threads > 0 ? threads : static_cast<int>(std::min(4u, std::max(1u, hardware > 2 ? hardware - 1 : hardware)));
-  return std::make_shared<WhisperRecognizer>(context, std::clamp(chosen, 1, 8));
+  return std::make_shared<WhisperRecognizer>(context, std::clamp(chosen, 1, 8), createVoiceDetector());
 }
 
 #else

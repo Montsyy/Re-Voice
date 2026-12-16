@@ -2,6 +2,26 @@
 
 Semua perubahan penting pada Revoice dicatat di sini. Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/) dan penomoran versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
+## [0.4.0] - 2026-12-16
+
+### Ditambahkan
+- Equalizer parametrik 5 band (low shelf, tiga band peak, high shelf) dengan frekuensi, gain -15..+15 dB, dan Q per band, kurva respons langsung, dan switch ON/OFF tanpa klik. EQ berada di antara Noise Gate dan Compressor.
+- Preset baru yang memakai EQ: Podcast, Vokal / Nyanyi, Wawancara, Suara Hangat, Jernih / Presentasi, Rapat / Kelas, dan Telepon / Radio Lama. Preset lama (Ruang Bising, Musik Akustik) ikut diperbarui.
+- Monitoring headphone: dengar langsung hasil rantai efek dengan tombol ON/OFF, volume -30..+6 dB, dan perkiraan latensi. Muncul peringatan bila output adalah speaker, monitor dimatikan otomatis saat feedback terdeteksi atau headphone dicabut (Android).
+- Pilih mikrofon di Android: mikrofon internal, headset kabel, USB, dan Bluetooth (SCO/LE Audio), dengan ikon per jenis. Bila perangkat gagal dibuka, rekaman memakai mikrofon default dan memberi tahu pengguna.
+- Kartu "Input & Monitoring" di halaman perekam.
+- Model transkrip Large v3 Turbo untuk akurasi bahasa Indonesia terbaik di PC.
+
+### Diperbaiki
+- Transkrip bahasa Indonesia tidak lagi berulang ("Terima kasih ...") atau tercampur kata asing seperti Jerman dan Rusia. Penyebabnya: hening dan bising dikirim ke model, teks sebelumnya (termasuk halusinasi) diumpankan lagi sebagai prompt, dan fallback suhu membuat model berganti bahasa.
+  - Silero VAD (tertanam di engine) kini memotong ucapan per kalimat dan membuang hening, sehingga teks muncul lebih cepat setelah jeda bicara.
+  - Prompt jangkar bahasa Indonesia, normalisasi level, filter halusinasi dan baris kredit subtitle, penyaring huruf non-Latin, dan penolakan segmen berkepercayaan rendah.
+  - Mode langsung memakai greedy dengan konteks audio adaptif (sekitar 4 kali lebih cepat), transkrip file memakai beam search.
+
+### Teknis
+- C ABI naik ke versi 4: parameter EQ `RV_PARAM_EQ_*` (17..32), `rv_engine_set_monitor`, `rv_engine_start_platform_device`, serta `monitor_state` dan `monitor_latency_ms` di `rv_snapshot`.
+- Test baru: respons, bypass, dan sweep EQ; buffer monitor (priming, trim, underrun, gain ramp, feedback guard, konkuren); monitoring lewat backend null; segmentasi VAD dan filter transkrip.
+
 ## [0.3.0] - 2026-12-16
 
 ### Ditambahkan

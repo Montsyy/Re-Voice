@@ -109,7 +109,7 @@ void main() {
     expect(sliderOf(tester, EngineParam.gainDb).onChanged, isNotNull);
     expect(sliderOf(tester, EngineParam.gateThresholdDb).onChanged, isNull);
     expect(sliderOf(tester, EngineParam.compRatio).onChanged, isNull);
-    expect(find.text('Bypass'), findsNWidgets(4));
+    expect(find.text('Bypass'), findsNWidgets(5));
     expect(sliderOf(tester, EngineParam.hpfCutoffHz).onChanged, isNull);
     expect(sliderOf(tester, EngineParam.nsAmount).onChanged, isNull);
 
@@ -136,8 +136,27 @@ void main() {
     expect(sliderOf(tester, EngineParam.gainDb).onChanged, isNull);
     expect(env.engine.params[EngineParam.gainEnabled], 0);
 
+    await tester.ensureVisible(find.byKey(const Key('switch-equalizer')));
+    await tester.tap(find.byKey(const Key('switch-equalizer')));
+    await tester.pump();
+    expect(env.engine.params[EngineParam.eqEnabled], 1);
+    expect(find.text('0 band aktif'), findsOneWidget);
+    expect(find.byKey(const Key('eq-curve')), findsOneWidget);
+    expect(find.byKey(const Key('slider-eqMidGain')), findsOneWidget);
+    await tester.ensureVisible(find.text('Hi-Mid'));
+    await tester.tap(find.text('Hi-Mid'));
+    await tester.pump();
+    expect(find.byKey(const Key('slider-eqMidGain')), findsNothing);
+    await tester.ensureVisible(find.byKey(const Key('slider-eqHighMidGain')));
+    await tester.drag(find.byKey(const Key('slider-eqHighMidGain')), const Offset(80, 0));
+    await tester.pump();
+    expect(env.engine.params[EngineParam.eqHighMidGain], greaterThan(0));
+    expect(find.text('1 band aktif'), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('switch-compressor')));
     await tester.tap(find.byKey(const Key('switch-compressor')));
     await tester.pump();
+    await tester.ensureVisible(find.byKey(const Key('slider-compRatio')));
     await tester.drag(find.byKey(const Key('slider-compRatio')), const Offset(120, 0));
     await tester.pump();
     expect(env.engine.params[EngineParam.compRatio], greaterThan(3));
@@ -148,6 +167,43 @@ void main() {
     env.engine.gateOpen = false;
     await tester.pump(const Duration(milliseconds: 20));
     expect(find.text('Tertutup'), findsOneWidget);
+
+    await env.dispose(tester);
+  });
+
+  testWidgets('monitoring headphone: peringatan speaker, konfirmasi, volume, lalu OFF', (tester) async {
+    final env = TestEnv.create();
+    env.platform.headphones = false;
+    await env.pumpApp(tester);
+
+    expect(find.textContaining('Headphone tidak terdeteksi'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('monitor-switch')));
+    await tester.tap(find.byKey(const Key('monitor-switch')));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Headphone tidak terdeteksi'), findsOneWidget);
+    await tester.tap(find.text('Batal'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(env.engine.monitorEnabled, isFalse);
+
+    await tester.tap(find.byKey(const Key('monitor-switch')));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.byKey(const Key('monitor-confirm')));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(env.engine.monitorEnabled, isTrue);
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(find.textContaining('latensi sekitar 25 ms'), findsOneWidget);
+    expect(find.textContaining('risiko feedback'), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('monitor-volume')));
+    await tester.drag(find.byKey(const Key('monitor-volume')), const Offset(-100, 0));
+    await tester.pump();
+    expect(env.engine.monitorGainDb, lessThan(0));
+
+    await tester.ensureVisible(find.byKey(const Key('monitor-switch')));
+    await tester.tap(find.byKey(const Key('monitor-switch')));
+    await tester.pump();
+    expect(env.engine.monitorEnabled, isFalse);
+    expect(find.byKey(const Key('monitor-volume')), findsNothing);
 
     await env.dispose(tester);
   });

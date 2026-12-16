@@ -104,6 +104,13 @@ void testAbiAndParams() {
   CHECK(min_value == 10.0f && max_value == 1000.0f);
   CHECK(rv_param_info(RV_PARAM_COMP_MAKEUP_DB, &min_value, &max_value, nullptr) == RV_OK);
   CHECK(min_value == 0.0f && max_value == 24.0f);
+  CHECK(rv_param_info(RV_PARAM_EQ_BAND_FREQ(4), &min_value, &max_value, &default_value) == RV_OK);
+  CHECK(min_value == 2000.0f && max_value == 18000.0f && default_value == 8000.0f);
+  CHECK(rv_param_info(RV_PARAM_EQ_BAND_Q(2), &min_value, &max_value, &default_value) == RV_OK);
+  CHECK(min_value == 0.3f && max_value == 8.0f && default_value == 1.0f);
+  CHECK(rv_param_info(RV_PARAM_EQ_BAND_GAIN(0), &min_value, &max_value, &default_value) == RV_OK);
+  CHECK(min_value == -15.0f && max_value == 15.0f && default_value == 0.0f);
+  CHECK(RV_PARAM_EQ_BAND_Q(RV_EQ_BANDS - 1) == RV_PARAM_COUNT - 1);
   CHECK(rv_param_info(RV_PARAM_COUNT, &min_value, &max_value, &default_value) == RV_ERROR_INVALID_ARGUMENT);
 
   rv_engine* engine = rv_engine_create(RV_ENGINE_FLAG_NULL_BACKEND);
@@ -164,6 +171,57 @@ void testInvalidStateTransitions() {
   CHECK(snapshot(engine).state == RV_STATE_IDLE);
   CHECK(rv_engine_stop(engine) == RV_OK);
   rv_engine_destroy(engine);
+}
+
+void testMonitorAndPlatformDevice() {
+  rv_engine* engine = rv_engine_create(RV_ENGINE_FLAG_NULL_BACKEND);
+  CHECK(engine != nullptr);
+  if (engine == nullptr) {
+    return;
+  }
+  CHECK(sizeof(rv_snapshot) == 80);
+  CHECK(rv_engine_set_monitor(nullptr, 1, 0.0f) == RV_ERROR_INVALID_ARGUMENT);
+  CHECK(rv_engine_set_monitor(engine, 1, std::nanf("")) == RV_ERROR_INVALID_ARGUMENT);
+  CHECK(rv_engine_start_platform_device(engine, 0, 48000, 1) == RV_ERROR_INVALID_ARGUMENT);
+  CHECK(rv_engine_start_platform_device(engine, 7, 48000, 1) == RV_ERROR_UNSUPPORTED);
+  CHECK(rv_engine_start_platform_device(engine, 7, 48000, 9) == RV_ERROR_INVALID_ARGUMENT);
+  CHECK(snapshot(engine).state == RV_STATE_IDLE);
+
+  CHECK(rv_engine_set_monitor(engine, 1, -6.0f) == RV_OK);
+  CHECK(snapshot(engine).monitor_state == RV_MONITOR_OFF);
+  CHECK(rv_engine_start(engine, RV_DEFAULT_DEVICE, 48000, 2) == RV_OK);
+  sleepMs(200);
+  rv_snapshot s = snapshot(engine);
+  CHECK(s.state == RV_STATE_MONITORING);
+  CHECK(s.monitor_state == RV_MONITOR_RUNNING);
+  CHECK(s.monitor_latency_ms >= 10 && s.monitor_latency_ms <= 200);
+  CHECK(rv_engine_start_platform_device(engine, 7, 48000, 1) == RV_ERROR_INVALID_STATE);
+
+  const std::string path = tempPath("revoice_engine_monitor.wav");
+  CHECK(rv_engine_start_recording(engine, path.c_str(), RV_SAMPLE_FORMAT_S16, 0) == RV_OK);
+  CHECK(rv_engine_set_monitor(engine, 1, 3.0f) == RV_OK);
+  sleepMs(150);
+  CHECK(snapshot(engine).monitor_state == RV_MONITOR_RUNNING);
+  CHECK(rv_engine_set_monitor(engine, 0, 0.0f) == RV_OK);
+  s = snapshot(engine);
+  CHECK(s.monitor_state == RV_MONITOR_OFF && s.monitor_latency_ms == 0);
+  CHECK(s.state == RV_STATE_RECORDING);
+  CHECK(rv_engine_set_monitor(engine, 1, 0.0f) == RV_OK);
+  sleepMs(100);
+  CHECK(snapshot(engine).monitor_state == RV_MONITOR_RUNNING);
+  CHECK(rv_engine_stop_recording(engine) == RV_OK);
+  CHECK(rv_engine_stop(engine) == RV_OK);
+  CHECK(snapshot(engine).monitor_state == RV_MONITOR_OFF);
+
+  CHECK(rv_engine_start(engine, RV_DEFAULT_DEVICE, 44100, 1) == RV_OK);
+  sleepMs(100);
+  CHECK(snapshot(engine).monitor_state == RV_MONITOR_RUNNING);
+  for (int i = 0; i < 20; ++i) {
+    CHECK(rv_engine_set_monitor(engine, i % 2, static_cast<float>(-i)) == RV_OK);
+  }
+  CHECK(rv_engine_stop(engine) == RV_OK);
+  rv_engine_destroy(engine);
+  std::remove(path.c_str());
 }
 
 void testRecordingLifecycle(uint32_t sample_rate) {
@@ -1029,6 +1087,7 @@ int main() {
       {"abi and params", testAbiAndParams},
       {"device enumeration", testDeviceEnumeration},
       {"invalid state transitions", testInvalidStateTransitions},
+      {"monitor and platform device", testMonitorAndPlatformDevice},
       {"recording lifecycle 48 kHz", [] { testRecordingLifecycle(48000); }},
       {"recording lifecycle 44.1 kHz", [] { testRecordingLifecycle(44100); }},
       {"destroy while recording finalizes file", testStopWhileRecordingFinalizesFile},

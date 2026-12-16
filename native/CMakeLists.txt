@@ -261,12 +261,15 @@ endif()
 add_library(revoice_core STATIC
   src/compressor.cpp
   src/dsp_chain.cpp
+  src/equalizer.cpp
   src/gain.cpp
   src/high_pass.cpp
+  src/monitor_buffer.cpp
   src/noise_gate.cpp
   src/noise_suppressor.cpp
   src/resampler.cpp
   src/transcriber.cpp
+  src/transcript_filter.cpp
   src/wav_writer.cpp
 )
 target_include_directories(revoice_core PUBLIC include src)
@@ -292,6 +295,24 @@ if(REVOICE_ENABLE_TRANSCRIPTION)
   target_compile_definitions(audio_engine PRIVATE REVOICE_HAVE_WHISPER)
   if(REVOICE_WHISPER_X86_AVX2)
     target_compile_definitions(audio_engine PRIVATE REVOICE_WHISPER_X86_AVX2)
+  endif()
+endif()
+if(REVOICE_ENABLE_TRANSCRIPTION)
+  set(REVOICE_VAD_MODEL "${whisper_SOURCE_DIR}/models/for-tests-silero-v6.2.0-ggml.bin" CACHE FILEPATH "Silero VAD ggml model embedded for speech segmentation")
+  if(EXISTS "${REVOICE_VAD_MODEL}")
+    set(REVOICE_VAD_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/generated/silero_vad_model.cpp")
+    add_custom_command(
+      OUTPUT "${REVOICE_VAD_SOURCE}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+      COMMAND "${CMAKE_COMMAND}" "-DINPUT=${REVOICE_VAD_MODEL}" "-DOUTPUT=${REVOICE_VAD_SOURCE}" -DSYMBOL=revoice_silero_vad_model
+              -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_binary.cmake"
+      DEPENDS "${REVOICE_VAD_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_binary.cmake"
+      VERBATIM
+    )
+    target_sources(audio_engine PRIVATE "${REVOICE_VAD_SOURCE}")
+    target_compile_definitions(audio_engine PRIVATE REVOICE_HAVE_VAD_MODEL)
+  else()
+    message(WARNING "Silero VAD model not found at ${REVOICE_VAD_MODEL}; transcription falls back to energy segmentation")
   endif()
 endif()
 target_compile_definitions(audio_engine PRIVATE REVOICE_ENGINE_EXPORTS)

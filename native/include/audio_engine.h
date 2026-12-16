@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define RV_ABI_VERSION 3
+#define RV_ABI_VERSION 4
 
 #define RV_OK 0
 #define RV_ERROR_INVALID_ARGUMENT (-1)
@@ -89,7 +89,17 @@ extern "C" {
 #define RV_PARAM_HPF_CUTOFF_HZ 14
 #define RV_PARAM_NS_ENABLED 15
 #define RV_PARAM_NS_AMOUNT 16
-#define RV_PARAM_COUNT 17
+#define RV_PARAM_EQ_ENABLED 17
+#define RV_EQ_BANDS 5
+#define RV_PARAM_EQ_BAND_FREQ(band) (18 + 3 * (band))
+#define RV_PARAM_EQ_BAND_GAIN(band) (19 + 3 * (band))
+#define RV_PARAM_EQ_BAND_Q(band) (20 + 3 * (band))
+#define RV_PARAM_COUNT 33
+
+#define RV_MONITOR_OFF 0
+#define RV_MONITOR_RUNNING 1
+#define RV_MONITOR_FEEDBACK 2
+#define RV_MONITOR_ERROR 3
 
 #define RV_PLAYER_CLOSED 0
 #define RV_PLAYER_PAUSED 1
@@ -114,6 +124,8 @@ typedef struct rv_snapshot {
   int32_t gate_open;
   int32_t clipped;
   int32_t last_error;
+  int32_t monitor_state;
+  int32_t monitor_latency_ms;
   int32_t reserved;
 } rv_snapshot;
 
@@ -169,6 +181,9 @@ RV_API int32_t rv_engine_device_name(rv_engine* engine, int32_t index, char* buf
 RV_API int32_t rv_engine_device_is_default(rv_engine* engine, int32_t index);
 
 RV_API int32_t rv_engine_start(rv_engine* engine, int32_t device_index, uint32_t sample_rate, uint32_t channels);
+RV_API int32_t rv_engine_start_platform_device(rv_engine* engine, int32_t platform_device_id, uint32_t sample_rate,
+                                               uint32_t channels);
+RV_API int32_t rv_engine_set_monitor(rv_engine* engine, int32_t enabled, float gain_db);
 RV_API int32_t rv_engine_stop(rv_engine* engine);
 
 RV_API int32_t rv_engine_start_recording(rv_engine* engine, const char* path_utf8, int32_t format, int32_t option);

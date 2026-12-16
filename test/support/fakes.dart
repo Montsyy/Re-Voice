@@ -132,6 +132,41 @@ class FakeAudioEngine implements AudioEngineApi {
     this.channels = channels;
     deviceRunning = true;
     state = EngineState.monitoring;
+    if (monitorEnabled && monitorState == MonitorState.off) {
+      monitorState = MonitorState.running;
+    }
+    return EngineResult.ok;
+  }
+
+  int? lastPlatformId;
+  int startPlatformResult = EngineResult.ok;
+  bool monitorEnabled = false;
+  double monitorGainDb = 0;
+  MonitorState monitorState = MonitorState.off;
+  int setMonitorResult = EngineResult.ok;
+  final List<(bool, double)> monitorLog = [];
+
+  @override
+  int startPlatformDevice({required int platformId, required int sampleRate, required int channels}) {
+    lastPlatformId = platformId;
+    if (startPlatformResult != EngineResult.ok) {
+      startCalls++;
+      return startPlatformResult;
+    }
+    final result = start(deviceIndex: kDefaultDeviceIndex, sampleRate: sampleRate, channels: channels);
+    lastDeviceIndex = null;
+    return result;
+  }
+
+  @override
+  int setMonitor({required bool enabled, required double gainDb}) {
+    monitorLog.add((enabled, gainDb));
+    if (setMonitorResult != EngineResult.ok) {
+      return setMonitorResult;
+    }
+    monitorEnabled = enabled;
+    monitorGainDb = gainDb;
+    monitorState = enabled && deviceRunning ? MonitorState.running : MonitorState.off;
     return EngineResult.ok;
   }
 
@@ -241,6 +276,8 @@ class FakeAudioEngine implements AudioEngineApi {
         gateOpen: gateOpen,
         clipped: clipped,
         lastError: lastError,
+        monitorState: deviceRunning && monitorEnabled ? monitorState : MonitorState.off,
+        monitorLatencyMs: deviceRunning && monitorEnabled && monitorState == MonitorState.running ? 25 : 0,
       );
 
   @override
@@ -470,6 +507,35 @@ class FakePlatformBridge implements PlatformBridge {
   RemoteAction? pendingAction;
   final List<String> serviceLog = [];
   final StreamController<RemoteAction> remote = StreamController<RemoteAction>.broadcast(sync: true);
+  final StreamController<void> devicesChanged = StreamController<void>.broadcast(sync: true);
+  bool inputSelection = false;
+  List<InputDevice> inputs = const [];
+  bool? headphones;
+  bool prepareResult = true;
+  final List<String> routeLog = [];
+
+  @override
+  bool get supportsInputSelection => inputSelection;
+
+  @override
+  Future<List<InputDevice>> listAudioInputs() async => inputs;
+
+  @override
+  Future<bool?> hasHeadphoneOutput() async => headphones;
+
+  @override
+  Future<bool> prepareAudioInput(InputDevice device) async {
+    routeLog.add('prepare:${device.platformId}');
+    return prepareResult;
+  }
+
+  @override
+  Future<void> releaseAudioInput() async {
+    routeLog.add('release');
+  }
+
+  @override
+  Stream<void> get audioDevicesChanged => devicesChanged.stream;
 
   @override
   Stream<RemoteAction> get remoteActions => remote.stream;

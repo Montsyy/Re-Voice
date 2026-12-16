@@ -26,6 +26,17 @@ constexpr std::array<ParamSpec, RV_PARAM_COUNT> makeParamSpecs() {
   specs[RV_PARAM_HPF_CUTOFF_HZ] = {40.0f, 250.0f, 100.0f};
   specs[RV_PARAM_NS_ENABLED] = {0.0f, 1.0f, 0.0f};
   specs[RV_PARAM_NS_AMOUNT] = {0.0f, 100.0f, 100.0f};
+  specs[RV_PARAM_EQ_ENABLED] = {0.0f, 1.0f, 0.0f};
+  specs[RV_PARAM_EQ_BAND_FREQ(0)] = {30.0f, 500.0f, 100.0f};
+  specs[RV_PARAM_EQ_BAND_FREQ(1)] = {60.0f, 1000.0f, 250.0f};
+  specs[RV_PARAM_EQ_BAND_FREQ(2)] = {200.0f, 5000.0f, 1000.0f};
+  specs[RV_PARAM_EQ_BAND_FREQ(3)] = {1000.0f, 12000.0f, 3500.0f};
+  specs[RV_PARAM_EQ_BAND_FREQ(4)] = {2000.0f, 18000.0f, 8000.0f};
+  for (int band = 0; band < RV_EQ_BANDS; ++band) {
+    const bool shelf = band == 0 || band == RV_EQ_BANDS - 1;
+    specs[static_cast<std::size_t>(RV_PARAM_EQ_BAND_GAIN(band))] = {-15.0f, 15.0f, 0.0f};
+    specs[static_cast<std::size_t>(RV_PARAM_EQ_BAND_Q(band))] = shelf ? ParamSpec{0.3f, 2.0f, 0.71f} : ParamSpec{0.3f, 8.0f, 1.0f};
+  }
   return specs;
 }
 
@@ -33,7 +44,7 @@ constexpr std::array<ParamSpec, RV_PARAM_COUNT> kParamSpecs = makeParamSpecs();
 
 bool isFlagParam(int id) {
   return id == RV_PARAM_GAIN_ENABLED || id == RV_PARAM_GATE_ENABLED || id == RV_PARAM_COMP_ENABLED ||
-         id == RV_PARAM_HPF_ENABLED || id == RV_PARAM_NS_ENABLED;
+         id == RV_PARAM_HPF_ENABLED || id == RV_PARAM_NS_ENABLED || id == RV_PARAM_EQ_ENABLED;
 }
 
 }
@@ -125,6 +136,7 @@ void DspChain::prepare(float sample_rate, int channels) {
   gain_.prepare(sample_rate_, channels_);
   noise_suppressor_.prepare(sample_rate_, channels_);
   gate_.prepare(sample_rate_, channels_);
+  equalizer_.prepare(sample_rate_, channels_);
   compressor_.prepare(sample_rate_, channels_);
   input_meter_.prepare(sample_rate_);
   output_meter_.prepare(sample_rate_);
@@ -136,6 +148,7 @@ void DspChain::reset() {
   gain_.reset();
   noise_suppressor_.reset();
   gate_.reset();
+  equalizer_.reset();
   compressor_.reset();
   input_meter_.reset();
   output_meter_.reset();
@@ -162,6 +175,11 @@ void DspChain::applyParameters(const ParameterBank& p) {
   gain_.setGainDb(p.get(RV_PARAM_GAIN_DB));
   gate_.setParameters(p.get(RV_PARAM_GATE_ENABLED) >= 0.5f, p.get(RV_PARAM_GATE_THRESHOLD_DB),
                       p.get(RV_PARAM_GATE_ATTACK_MS), p.get(RV_PARAM_GATE_HOLD_MS), p.get(RV_PARAM_GATE_RELEASE_MS));
+  equalizer_.setEnabled(p.get(RV_PARAM_EQ_ENABLED) >= 0.5f);
+  for (int band = 0; band < RV_EQ_BANDS; ++band) {
+    equalizer_.setBand(band, p.get(RV_PARAM_EQ_BAND_FREQ(band)), p.get(RV_PARAM_EQ_BAND_GAIN(band)),
+                       p.get(RV_PARAM_EQ_BAND_Q(band)));
+  }
   compressor_.setParameters(p.get(RV_PARAM_COMP_ENABLED) >= 0.5f, p.get(RV_PARAM_COMP_THRESHOLD_DB),
                             p.get(RV_PARAM_COMP_RATIO), p.get(RV_PARAM_COMP_ATTACK_MS),
                             p.get(RV_PARAM_COMP_RELEASE_MS), p.get(RV_PARAM_COMP_MAKEUP_DB));
@@ -178,6 +196,7 @@ void DspChain::process(float* interleaved, int frames, const ParameterBank& para
   gain_.process(interleaved, frames);
   noise_suppressor_.process(interleaved, frames);
   gate_.process(interleaved, frames);
+  equalizer_.process(interleaved, frames);
   compressor_.process(interleaved, frames);
   const bool clipped = output_meter_.process(interleaved, frames, channels_);
   publishMeters(clipped);

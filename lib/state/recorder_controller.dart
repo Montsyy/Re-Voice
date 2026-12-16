@@ -54,6 +54,7 @@ class RecorderController extends ChangeNotifier {
 
   final ValueNotifier<Duration> elapsed = ValueNotifier<Duration>(Duration.zero);
   final ValueNotifier<MeterState> meters = ValueNotifier<MeterState>(MeterState.silent);
+  final ValueNotifier<int> monitorLatencyMs = ValueNotifier<int>(0);
   final WaveformHistory waveform = WaveformHistory();
   final MeterTracker _meterTracker = MeterTracker();
   final Float32List _waveformBuffer = Float32List(kWaveformReadCapacity);
@@ -82,6 +83,12 @@ class RecorderController extends ChangeNotifier {
   Timer? _saveTimer;
   Future<bool>? _pendingStart;
   StreamSubscription<RemoteAction>? _remoteActions;
+  StreamSubscription<void>? _deviceChanges;
+  bool _monitorEnabled = false;
+  MonitorState _monitorState = MonitorState.off;
+  bool? _headphones;
+  bool _routed = false;
+  bool _usingFallbackInput = false;
 
   Stream<RecorderEvent> get events => _events.stream;
   bool get isInitialized => _initialized;
@@ -101,10 +108,38 @@ class RecorderController extends ChangeNotifier {
   int get activeSampleRate => _activeSampleRate;
   int get activeChannels => _activeChannels;
   RecordingsRepository get repository => _repository;
+  bool get monitorEnabled => _monitorEnabled;
+  MonitorState get monitorState => _monitorState;
+  bool? get headphonesConnected => _headphones;
+  bool get usingFallbackInput => _usingFallbackInput;
 
   bool get selectedDeviceMissing {
-    final name = _recordingSettings.deviceName;
-    return name != null && !_devices.any((device) => device.name == name);
+    final key = _recordingSettings.deviceName;
+    return key != null && !_devices.any((device) => device.key == key);
+  }
+
+  InputDevice? get selectedDevice => _deviceFor(_recordingSettings.deviceName);
+
+  InputDevice? _deviceFor(String? key) {
+    if (key == null) {
+      return null;
+    }
+    for (final device in _devices) {
+      if (device.key == key) {
+        return device;
+      }
+    }
+    return null;
+  }
+
+  Future<List<InputDevice>> _loadDevices() async {
+    if (_platform.supportsInputSelection) {
+      final platformDevices = await _platform.listAudioInputs();
+      if (platformDevices.isNotEmpty) {
+        return platformDevices;
+      }
+    }
+    return _engine.refreshDevices();
   }
 
   Future<void> initialize() async {
@@ -118,10 +153,15 @@ class RecorderController extends ChangeNotifier {
       return;
     }
     _pushAllParams();
-    _devices = _engine.refreshDevices();
+    _devices = await _loadDevices();
+    _headphones = await _platform.hasHeadphoneOutput();
+    if (_disposed) {
+      return;
+    }
     _initialized = true;
     _notify();
     _remoteActions = _platform.remoteActions.listen((action) => unawaited(handleRemoteAction(action)));
+    _deviceChanges = _platform.audioDevicesChanged.listen((_) => unawaited(_onAudioDevicesChanged()));
     if (_inputWanted) {
       await startInput();
     }
@@ -182,11 +222,57 @@ class RecorderController extends ChangeNotifier {
     if (isInputActive) {
       return true;
     }
-    final result = _engine.start(
-      deviceIndex: _deviceIndexFor(_recordingSettings.deviceName),
-      sampleRate: _recordingSettings.sampleRate,
-      channels: _recordingSettings.channels,
-    );
+    final device = _deviceFor(_recordingSettings.deviceName);
+    final platformId = device?.platformId;
+    var result = EngineResult.ok;
+    _usingFallbackInput = false;
+    if (device != null && platformId != null) {
+      final prepared = await _platform.prepareAudioInput(device);
+      _routed = true;
+      if (_disposed) {
+        return false;
+      }
+      if (isInputActive) {
+        return true;
+      }
+      result = _engine.startPlatformDevice(
+        platformId: platformId,
+        sampleRate: _recordingSettings.sampleRate,
+        channels: _recordingSettings.channels,
+      );
+      if (result != EngineResult.ok) {
+        _usingFallbackInput = true;
+        result = _engine.start(
+          deviceIndex: kDefaultDeviceIndex,
+          sampleRate: _recordingSettings.sampleRate,
+          channels: _recordingSettings.channels,
+        );
+        if (result == EngineResult.ok) {
+          _emit(
+            RecorderEventKind.warning,
+            prepared
+                ? '${device.name} tidak dapat dibuka. Memakai mikrofon default.'
+                : '${device.name} belum siap. Memakai mikrofon default.',
+          );
+        }
+      }
+    } else {
+      if (_routed) {
+        _routed = false;
+        await _platform.releaseAudioInput();
+        if (_disposed) {
+          return false;
+        }
+        if (isInputActive) {
+          return true;
+        }
+      }
+      result = _engine.start(
+        deviceIndex: device?.index ?? kDefaultDeviceIndex,
+        sampleRate: _recordingSettings.sampleRate,
+        channels: _recordingSettings.channels,
+      );
+    }
     if (result != EngineResult.ok) {
       _inputError = describeEngineError(result);
       _engineState = EngineState.idle;
@@ -223,18 +309,6 @@ class RecorderController extends ChangeNotifier {
 
   Future<bool> openAppSettings() => _platform.openAppSettings();
 
-  int _deviceIndexFor(String? name) {
-    if (name == null) {
-      return kDefaultDeviceIndex;
-    }
-    for (final device in _devices) {
-      if (device.name == name) {
-        return device.index;
-      }
-    }
-    return kDefaultDeviceIndex;
-  }
-
   Future<void> stopInput() async {
     if (isRecording) {
       await stopRecording();
@@ -243,6 +317,68 @@ class RecorderController extends ChangeNotifier {
     _engineState = EngineState.idle;
     _deviceLostSince = null;
     meters.value = MeterState.silent;
+    _releaseRoute();
+    _notify();
+  }
+
+  void _releaseRoute() {
+    if (_routed) {
+      _routed = false;
+      unawaited(_platform.releaseAudioInput());
+    }
+  }
+
+  Future<bool> setMonitorEnabled(bool enabled) async {
+    if (!_initialized || _disposed) {
+      return false;
+    }
+    final result = _engine.setMonitor(enabled: enabled, gainDb: _recordingSettings.monitorGainDb);
+    if (result != EngineResult.ok) {
+      _monitorEnabled = false;
+      _monitorState = MonitorState.error;
+      _emit(RecorderEventKind.error, 'Monitoring headphone tidak dapat dinyalakan. ${describeEngineError(result)}');
+      _notify();
+      return false;
+    }
+    _monitorEnabled = enabled;
+    _monitorState = enabled && isInputActive ? MonitorState.running : MonitorState.off;
+    if (!enabled) {
+      monitorLatencyMs.value = 0;
+    }
+    _notify();
+    return true;
+  }
+
+  void setMonitorGain(double gainDb) {
+    final next = _recordingSettings.withMonitorGain(gainDb);
+    if (next == _recordingSettings) {
+      return;
+    }
+    _recordingSettings = next;
+    if (_monitorEnabled) {
+      _engine.setMonitor(enabled: true, gainDb: next.monitorGainDb);
+    }
+    unawaited(_store.saveRecording(next));
+    _notify();
+  }
+
+  Future<void> _onAudioDevicesChanged() async {
+    if (!_initialized || _disposed) {
+      return;
+    }
+    final headphones = await _platform.hasHeadphoneOutput();
+    if (_disposed) {
+      return;
+    }
+    final lost = _headphones == true && headphones == false;
+    _headphones = headphones;
+    if (lost && _monitorEnabled) {
+      await setMonitorEnabled(false);
+      _emit(RecorderEventKind.warning, 'Headphone terlepas. Monitoring dimatikan agar tidak terjadi feedback.');
+    }
+    if (!isRecording && !_busy) {
+      _devices = await _loadDevices();
+    }
     _notify();
   }
 
@@ -436,8 +572,9 @@ class RecorderController extends ChangeNotifier {
 
   Future<void> selectDevice(String? name) => updateRecordingSettings(_recordingSettings.withDevice(name));
 
-  void refreshDevices() {
-    _devices = _engine.refreshDevices();
+  Future<void> refreshDevices() async {
+    _devices = await _loadDevices();
+    _headphones = await _platform.hasHeadphoneOutput();
     _notify();
   }
 
@@ -459,6 +596,7 @@ class RecorderController extends ChangeNotifier {
       _engineState = snapshot.state;
       _notify();
     }
+    _pollMonitor(snapshot);
     if (snapshot.state == EngineState.idle) {
       if (meters.value.active) {
         meters.value = MeterState.silent;
@@ -495,6 +633,32 @@ class RecorderController extends ChangeNotifier {
     }
   }
 
+  void _pollMonitor(EngineSnapshot snapshot) {
+    if (!_monitorEnabled) {
+      return;
+    }
+    monitorLatencyMs.value = snapshot.monitorLatencyMs;
+    final state = snapshot.state == EngineState.idle ? MonitorState.off : snapshot.monitorState;
+    if (state == _monitorState) {
+      return;
+    }
+    _monitorState = state;
+    if (state == MonitorState.feedback || state == MonitorState.error) {
+      _engine.setMonitor(enabled: false, gainDb: _recordingSettings.monitorGainDb);
+      _monitorEnabled = false;
+      monitorLatencyMs.value = 0;
+      if (state == MonitorState.feedback) {
+        _emit(
+          RecorderEventKind.warning,
+          'Monitoring dimatikan: terdeteksi feedback dari speaker ke mikrofon. Pakai headphone lalu nyalakan lagi.',
+        );
+      } else {
+        _emit(RecorderEventKind.error, 'Perangkat output monitoring bermasalah. Monitoring dimatikan.');
+      }
+    }
+    _notify();
+  }
+
   Future<void> _handleRecordingFault(int code) async {
     _handlingFault = true;
     try {
@@ -518,7 +682,8 @@ class RecorderController extends ChangeNotifier {
       _deviceLostSince = null;
       meters.value = MeterState.silent;
       _inputError = '$message Periksa sambungan mikrofon lalu aktifkan input kembali.';
-      _devices = _engine.refreshDevices();
+      _releaseRoute();
+      _devices = await _loadDevices();
       _notify();
     } finally {
       _handlingFault = false;
@@ -557,6 +722,7 @@ class RecorderController extends ChangeNotifier {
     _engine.stop();
     _engineState = EngineState.idle;
     meters.value = MeterState.silent;
+    _releaseRoute();
     _notify();
   }
 
@@ -567,6 +733,7 @@ class RecorderController extends ChangeNotifier {
     }
     _engine.stop();
     _engineState = EngineState.idle;
+    _releaseRoute();
     _notify();
   }
 
@@ -595,6 +762,7 @@ class RecorderController extends ChangeNotifier {
     _disposed = true;
     _saveTimer?.cancel();
     unawaited(_remoteActions?.cancel());
+    unawaited(_deviceChanges?.cancel());
     if (_effectsDirty) {
       _effectsDirty = false;
       unawaited(_store.saveEffects(_effects));
@@ -602,6 +770,7 @@ class RecorderController extends ChangeNotifier {
     unawaited(_events.close());
     elapsed.dispose();
     meters.dispose();
+    monitorLatencyMs.dispose();
     waveform.dispose();
     super.dispose();
   }

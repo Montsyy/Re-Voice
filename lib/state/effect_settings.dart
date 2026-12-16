@@ -27,6 +27,28 @@ enum EffectKind {
     'Noise Gate',
     'Meredam suara latar saat tidak ada suara utama.',
   ),
+  equalizer(
+    EngineParam.eqEnabled,
+    [
+      EngineParam.eqLowFreq,
+      EngineParam.eqLowGain,
+      EngineParam.eqLowQ,
+      EngineParam.eqLowMidFreq,
+      EngineParam.eqLowMidGain,
+      EngineParam.eqLowMidQ,
+      EngineParam.eqMidFreq,
+      EngineParam.eqMidGain,
+      EngineParam.eqMidQ,
+      EngineParam.eqHighMidFreq,
+      EngineParam.eqHighMidGain,
+      EngineParam.eqHighMidQ,
+      EngineParam.eqHighFreq,
+      EngineParam.eqHighGain,
+      EngineParam.eqHighQ,
+    ],
+    'Equalizer',
+    'EQ parametrik 5 band: low shelf, tiga band peak, dan high shelf.',
+  ),
   compressor(
     EngineParam.compEnabled,
     [
@@ -50,7 +72,90 @@ enum EffectKind {
 
 enum SliderScale { linear, logarithmic }
 
-enum ParamUnit { decibel, milliseconds, ratio, hertz, percent }
+enum ParamUnit { decibel, milliseconds, ratio, hertz, percent, factor }
+
+enum EqBandShape { lowShelf, peak, highShelf }
+
+class EqBand {
+  const EqBand(this.index, this.label, this.shortLabel, this.shape);
+
+  final int index;
+  final String label;
+  final String shortLabel;
+  final EqBandShape shape;
+
+  EngineParam get frequency => EngineParam.eqFrequency(index);
+  EngineParam get gain => EngineParam.eqGain(index);
+  EngineParam get q => EngineParam.eqQ(index);
+}
+
+const List<EqBand> kEqBands = [
+  EqBand(0, 'Rendah (shelf)', 'Low', EqBandShape.lowShelf),
+  EqBand(1, 'Rendah-tengah', 'Lo-Mid', EqBandShape.peak),
+  EqBand(2, 'Tengah', 'Mid', EqBandShape.peak),
+  EqBand(3, 'Tinggi-tengah', 'Hi-Mid', EqBandShape.peak),
+  EqBand(4, 'Tinggi (shelf)', 'High', EqBandShape.highShelf),
+];
+
+double eqResponseDb(EffectSettings settings, double frequency, {double sampleRate = 48000}) {
+  var total = 0.0;
+  for (final band in kEqBands) {
+    final gain = settings[band.gain];
+    if (gain.abs() < 1e-6) {
+      continue;
+    }
+    total += _biquadMagnitudeDb(band.shape, settings[band.frequency], gain, settings[band.q], frequency, sampleRate);
+  }
+  return total;
+}
+
+double _biquadMagnitudeDb(EqBandShape shape, double f0, double gainDb, double q, double f, double fs) {
+  final a = math.pow(10, gainDb / 40).toDouble();
+  final w0 = 2 * math.pi * math.min(f0, fs * 0.45) / fs;
+  final cosW0 = math.cos(w0);
+  final alpha = math.sin(w0) / (2 * q);
+  double b0, b1, b2, a0, a1, a2;
+  switch (shape) {
+    case EqBandShape.peak:
+      b0 = 1 + alpha * a;
+      b1 = -2 * cosW0;
+      b2 = 1 - alpha * a;
+      a0 = 1 + alpha / a;
+      a1 = -2 * cosW0;
+      a2 = 1 - alpha / a;
+    case EqBandShape.lowShelf:
+      final k = 2 * math.sqrt(a) * alpha;
+      b0 = a * ((a + 1) - (a - 1) * cosW0 + k);
+      b1 = 2 * a * ((a - 1) - (a + 1) * cosW0);
+      b2 = a * ((a + 1) - (a - 1) * cosW0 - k);
+      a0 = (a + 1) + (a - 1) * cosW0 + k;
+      a1 = -2 * ((a - 1) + (a + 1) * cosW0);
+      a2 = (a + 1) + (a - 1) * cosW0 - k;
+    case EqBandShape.highShelf:
+      final k = 2 * math.sqrt(a) * alpha;
+      b0 = a * ((a + 1) + (a - 1) * cosW0 + k);
+      b1 = -2 * a * ((a - 1) + (a + 1) * cosW0);
+      b2 = a * ((a + 1) + (a - 1) * cosW0 - k);
+      a0 = (a + 1) - (a - 1) * cosW0 + k;
+      a1 = 2 * ((a - 1) - (a + 1) * cosW0);
+      a2 = (a + 1) - (a - 1) * cosW0 - k;
+  }
+  final w = 2 * math.pi * f / fs;
+  final c1 = math.cos(w);
+  final s1 = math.sin(w);
+  final c2 = math.cos(2 * w);
+  final s2 = math.sin(2 * w);
+  final numRe = b0 + b1 * c1 + b2 * c2;
+  final numIm = -(b1 * s1 + b2 * s2);
+  final denRe = a0 + a1 * c1 + a2 * c2;
+  final denIm = -(a1 * s1 + a2 * s2);
+  final numMag = numRe * numRe + numIm * numIm;
+  final denMag = denRe * denRe + denIm * denIm;
+  if (numMag <= 0 || denMag <= 0) {
+    return 0;
+  }
+  return 10 * math.log(numMag / denMag) / math.ln10;
+}
 
 class ParamPresentation {
   const ParamPresentation({required this.label, required this.unit, this.scale = SliderScale.linear, this.signed = false});
@@ -82,11 +187,30 @@ extension EngineParamPresentation on EngineParam {
         EngineParam.hpfCutoffHz =>
           const ParamPresentation(label: 'Cutoff', unit: ParamUnit.hertz, scale: SliderScale.logarithmic),
         EngineParam.nsAmount => const ParamPresentation(label: 'Kekuatan', unit: ParamUnit.percent),
+        EngineParam.eqLowFreq ||
+        EngineParam.eqLowMidFreq ||
+        EngineParam.eqMidFreq ||
+        EngineParam.eqHighMidFreq ||
+        EngineParam.eqHighFreq =>
+          const ParamPresentation(label: 'Frekuensi', unit: ParamUnit.hertz, scale: SliderScale.logarithmic),
+        EngineParam.eqLowGain ||
+        EngineParam.eqLowMidGain ||
+        EngineParam.eqMidGain ||
+        EngineParam.eqHighMidGain ||
+        EngineParam.eqHighGain =>
+          const ParamPresentation(label: 'Gain', unit: ParamUnit.decibel, signed: true),
+        EngineParam.eqLowQ ||
+        EngineParam.eqLowMidQ ||
+        EngineParam.eqMidQ ||
+        EngineParam.eqHighMidQ ||
+        EngineParam.eqHighQ =>
+          const ParamPresentation(label: 'Q', unit: ParamUnit.factor, scale: SliderScale.logarithmic),
         EngineParam.gainEnabled ||
         EngineParam.gateEnabled ||
         EngineParam.compEnabled ||
         EngineParam.hpfEnabled ||
-        EngineParam.nsEnabled =>
+        EngineParam.nsEnabled ||
+        EngineParam.eqEnabled =>
           const ParamPresentation(label: 'Aktif', unit: ParamUnit.ratio),
       };
 
@@ -115,11 +239,12 @@ extension EngineParamPresentation on EngineParam {
       ParamUnit.decibel => 0.1,
       ParamUnit.milliseconds => v < 10 ? 0.1 : 1.0,
       ParamUnit.ratio => 0.1,
-      ParamUnit.hertz => 1.0,
+      ParamUnit.hertz => v >= 1000 ? 10.0 : 1.0,
       ParamUnit.percent => 1.0,
+      ParamUnit.factor => 0.01,
     };
     final snapped = (v / step).roundToDouble() * step;
-    return clamp(double.parse(snapped.toStringAsFixed(1)));
+    return clamp(double.parse(snapped.toStringAsFixed(step < 0.1 ? 2 : 1)));
   }
 
   String formatValue(double value) {
@@ -134,9 +259,15 @@ extension EngineParamPresentation on EngineParam {
       case ParamUnit.ratio:
         return '${v.toStringAsFixed(1)}:1';
       case ParamUnit.hertz:
+        if (v >= 1000) {
+          final khz = v / 1000;
+          return '${khz >= 10 ? khz.toStringAsFixed(1) : khz.toStringAsFixed(2)} kHz';
+        }
         return '${v.round()} Hz';
       case ParamUnit.percent:
         return '${v.round()}%';
+      case ParamUnit.factor:
+        return v.toStringAsFixed(2);
     }
   }
 }
@@ -236,19 +367,68 @@ class EffectPreset {
   }
 }
 
-const List<EffectPreset> kEffectPresets = [
-  EffectPreset(
+const Set<EffectKind> _allEffects = {
+  EffectKind.highPass,
+  EffectKind.gain,
+  EffectKind.noiseSuppression,
+  EffectKind.gate,
+  EffectKind.equalizer,
+  EffectKind.compressor,
+};
+
+const Set<EffectKind> _tonalEffects = {
+  EffectKind.highPass,
+  EffectKind.noiseSuppression,
+  EffectKind.gate,
+  EffectKind.equalizer,
+  EffectKind.compressor,
+};
+
+Map<EngineParam, double> eqCurve({
+  double? low,
+  double lowFreq = 100,
+  double? lowMid,
+  double lowMidFreq = 250,
+  double lowMidQ = 1,
+  double? mid,
+  double midFreq = 1000,
+  double midQ = 1,
+  double? highMid,
+  double highMidFreq = 3500,
+  double highMidQ = 1,
+  double? high,
+  double highFreq = 8000,
+}) =>
+    {
+      EngineParam.eqEnabled: 1,
+      EngineParam.eqLowFreq: lowFreq,
+      EngineParam.eqLowGain: low ?? 0,
+      EngineParam.eqLowMidFreq: lowMidFreq,
+      EngineParam.eqLowMidGain: lowMid ?? 0,
+      EngineParam.eqLowMidQ: lowMidQ,
+      EngineParam.eqMidFreq: midFreq,
+      EngineParam.eqMidGain: mid ?? 0,
+      EngineParam.eqMidQ: midQ,
+      EngineParam.eqHighMidFreq: highMidFreq,
+      EngineParam.eqHighMidGain: highMid ?? 0,
+      EngineParam.eqHighMidQ: highMidQ,
+      EngineParam.eqHighFreq: highFreq,
+      EngineParam.eqHighGain: high ?? 0,
+    };
+
+final List<EffectPreset> kEffectPresets = [
+  const EffectPreset(
     id: 'neutral',
     name: 'Netral',
     description: 'Semua efek kembali ke pengaturan bawaan.',
-    scope: {EffectKind.highPass, EffectKind.gain, EffectKind.noiseSuppression, EffectKind.gate, EffectKind.compressor},
+    scope: _allEffects,
     values: {},
   ),
   EffectPreset(
     id: 'podcast',
-    name: 'Vokal / Podcast',
-    description: 'High-pass, gate lembut, dan kompresi sedang untuk suara bicara.',
-    scope: {EffectKind.highPass, EffectKind.gate, EffectKind.compressor},
+    name: 'Podcast',
+    description: 'Suara bicara hangat dan jelas: lumpur 300 Hz dikurangi, presence dinaikkan, kompresi sedang.',
+    scope: _tonalEffects,
     values: {
       EngineParam.hpfEnabled: 1,
       EngineParam.hpfCutoffHz: 90,
@@ -257,6 +437,7 @@ const List<EffectPreset> kEffectPresets = [
       EngineParam.gateAttackMs: 2,
       EngineParam.gateHoldMs: 150,
       EngineParam.gateReleaseMs: 250,
+      ...eqCurve(low: 2, lowFreq: 120, lowMid: -3, lowMidFreq: 300, lowMidQ: 1.2, highMid: 3, highMidFreq: 4000, high: 2, highFreq: 10000),
       EngineParam.compEnabled: 1,
       EngineParam.compThresholdDb: -20,
       EngineParam.compRatio: 3,
@@ -266,10 +447,104 @@ const List<EffectPreset> kEffectPresets = [
     },
   ),
   EffectPreset(
+    id: 'vocal',
+    name: 'Vokal / Nyanyi',
+    description: 'Tanpa gate agar ekor nada utuh, sedikit "air" di frekuensi tinggi, kompresi lembut.',
+    scope: _tonalEffects,
+    values: {
+      EngineParam.hpfEnabled: 1,
+      EngineParam.hpfCutoffHz: 80,
+      ...eqCurve(lowMid: -2, lowMidFreq: 250, highMid: 2, highMidFreq: 3000, highMidQ: 0.9, high: 3, highFreq: 12000),
+      EngineParam.compEnabled: 1,
+      EngineParam.compThresholdDb: -18,
+      EngineParam.compRatio: 2.5,
+      EngineParam.compAttackMs: 15,
+      EngineParam.compReleaseMs: 200,
+      EngineParam.compMakeupDb: 3,
+    },
+  ),
+  EffectPreset(
+    id: 'interview',
+    name: 'Wawancara',
+    description: 'Dua orang atau lebih di satu ruangan: peredam bising, bass dipangkas, kejelasan kata dinaikkan.',
+    scope: _tonalEffects,
+    values: {
+      EngineParam.hpfEnabled: 1,
+      EngineParam.hpfCutoffHz: 120,
+      EngineParam.nsEnabled: 1,
+      EngineParam.nsAmount: 80,
+      EngineParam.gateEnabled: 1,
+      EngineParam.gateThresholdDb: -50,
+      EngineParam.gateAttackMs: 2,
+      EngineParam.gateHoldMs: 200,
+      EngineParam.gateReleaseMs: 300,
+      ...eqCurve(low: -3, lowFreq: 150, lowMid: -2, lowMidFreq: 400, lowMidQ: 1.4, highMid: 3, highMidFreq: 3000, highMidQ: 1.2),
+      EngineParam.compEnabled: 1,
+      EngineParam.compThresholdDb: -22,
+      EngineParam.compRatio: 3.5,
+      EngineParam.compAttackMs: 8,
+      EngineParam.compReleaseMs: 150,
+      EngineParam.compMakeupDb: 6,
+    },
+  ),
+  EffectPreset(
+    id: 'warm',
+    name: 'Suara Hangat',
+    description: 'Nuansa radio: bass dan badan suara ditebalkan, desis tinggi dilembutkan.',
+    scope: _tonalEffects,
+    values: {
+      EngineParam.hpfEnabled: 1,
+      EngineParam.hpfCutoffHz: 70,
+      ...eqCurve(low: 4, lowFreq: 150, lowMid: -1, lowMidFreq: 350, highMid: 1, highMidFreq: 3500, high: -2, highFreq: 9000),
+      EngineParam.compEnabled: 1,
+      EngineParam.compThresholdDb: -20,
+      EngineParam.compRatio: 3,
+      EngineParam.compAttackMs: 12,
+      EngineParam.compReleaseMs: 180,
+      EngineParam.compMakeupDb: 4,
+    },
+  ),
+  EffectPreset(
+    id: 'clear',
+    name: 'Jernih / Presentasi',
+    description: 'Menonjolkan kejelasan kata untuk kuliah, presentasi, dan catatan suara.',
+    scope: _tonalEffects,
+    values: {
+      EngineParam.hpfEnabled: 1,
+      EngineParam.hpfCutoffHz: 100,
+      ...eqCurve(low: -2, lowFreq: 200, highMid: 4, highMidFreq: 3500, high: 3, highFreq: 8000),
+      EngineParam.compEnabled: 1,
+      EngineParam.compThresholdDb: -22,
+      EngineParam.compRatio: 2.5,
+      EngineParam.compAttackMs: 10,
+      EngineParam.compReleaseMs: 150,
+      EngineParam.compMakeupDb: 4,
+    },
+  ),
+  EffectPreset(
+    id: 'meeting',
+    name: 'Rapat / Kelas',
+    description: 'Pembicara jauh dari mikrofon: peredam bising penuh dan kompresi kuat agar semua suara terdengar.',
+    scope: _tonalEffects,
+    values: {
+      EngineParam.hpfEnabled: 1,
+      EngineParam.hpfCutoffHz: 100,
+      EngineParam.nsEnabled: 1,
+      EngineParam.nsAmount: 100,
+      ...eqCurve(lowMid: -2, lowMidFreq: 300, highMid: 3, highMidFreq: 2500),
+      EngineParam.compEnabled: 1,
+      EngineParam.compThresholdDb: -30,
+      EngineParam.compRatio: 4,
+      EngineParam.compAttackMs: 5,
+      EngineParam.compReleaseMs: 250,
+      EngineParam.compMakeupDb: 10,
+    },
+  ),
+  EffectPreset(
     id: 'noisy-room',
     name: 'Ruang Bising',
     description: 'Noise suppression, high-pass, dan gate untuk menekan kebisingan ruangan.',
-    scope: {EffectKind.highPass, EffectKind.noiseSuppression, EffectKind.gate, EffectKind.compressor},
+    scope: _tonalEffects,
     values: {
       EngineParam.hpfEnabled: 1,
       EngineParam.hpfCutoffHz: 110,
@@ -280,6 +555,7 @@ const List<EffectPreset> kEffectPresets = [
       EngineParam.gateAttackMs: 1,
       EngineParam.gateHoldMs: 200,
       EngineParam.gateReleaseMs: 300,
+      ...eqCurve(lowMid: -2, lowMidFreq: 300, highMid: 2, highMidFreq: 3000),
       EngineParam.compEnabled: 1,
       EngineParam.compThresholdDb: -24,
       EngineParam.compRatio: 4,
@@ -292,17 +568,34 @@ const List<EffectPreset> kEffectPresets = [
     id: 'acoustic',
     name: 'Musik Akustik',
     description: 'Tanpa gate dan peredam bising, kompresi ringan agar transien tetap alami.',
-    scope: {EffectKind.highPass, EffectKind.noiseSuppression, EffectKind.gate, EffectKind.compressor},
+    scope: _tonalEffects,
     values: {
       EngineParam.hpfEnabled: 1,
       EngineParam.hpfCutoffHz: 50,
-      EngineParam.gateEnabled: 0,
+      ...eqCurve(low: 1, lowFreq: 80, high: 2, highFreq: 10000),
       EngineParam.compEnabled: 1,
       EngineParam.compThresholdDb: -18,
       EngineParam.compRatio: 2,
       EngineParam.compAttackMs: 25,
       EngineParam.compReleaseMs: 250,
       EngineParam.compMakeupDb: 2,
+    },
+  ),
+  EffectPreset(
+    id: 'telephone',
+    name: 'Telepon / Radio Lama',
+    description: 'Efek kreatif lo-fi: hanya pita 300 Hz sampai 3 kHz yang tersisa.',
+    scope: _tonalEffects,
+    values: {
+      EngineParam.hpfEnabled: 1,
+      EngineParam.hpfCutoffHz: 250,
+      ...eqCurve(low: -12, lowFreq: 400, mid: 6, midFreq: 1200, midQ: 0.8, high: -15, highFreq: 3500),
+      EngineParam.compEnabled: 1,
+      EngineParam.compThresholdDb: -24,
+      EngineParam.compRatio: 6,
+      EngineParam.compAttackMs: 5,
+      EngineParam.compReleaseMs: 100,
+      EngineParam.compMakeupDb: 6,
     },
   ),
 ];

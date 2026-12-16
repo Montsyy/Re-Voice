@@ -1,7 +1,14 @@
 enum TranscriptionModel {
-  tiny('tiny', 'Tiny', 'ggml-tiny-q5_1.bin', 31 << 20, 'Paling ringan dan cepat, akurasi dasar.'),
-  base('base', 'Base', 'ggml-base-q5_1.bin', 57 << 20, 'Seimbang antara kecepatan dan akurasi. Disarankan.'),
-  small('small', 'Small', 'ggml-small-q5_1.bin', 181 << 20, 'Paling akurat, butuh CPU lebih kuat.');
+  tiny('tiny', 'Tiny', 'ggml-tiny-q5_1.bin', 31 << 20, 'Paling ringan dan cepat, akurasi dasar. Kurang cocok untuk Bahasa Indonesia.'),
+  base('base', 'Base', 'ggml-base-q5_1.bin', 57 << 20, 'Seimbang antara kecepatan dan akurasi. Cocok untuk HP.'),
+  small('small', 'Small', 'ggml-small-q5_1.bin', 181 << 20, 'Jauh lebih akurat untuk Bahasa Indonesia, butuh CPU lebih kuat.'),
+  turbo(
+    'turbo',
+    'Large v3 Turbo',
+    'ggml-large-v3-turbo-q5_0.bin',
+    547 << 20,
+    'Paling akurat. Disarankan untuk komputer atau transkrip file, terlalu berat untuk transkrip langsung di HP.',
+  );
 
   const TranscriptionModel(this.id, this.label, this.fileName, this.approximateBytes, this.description);
 

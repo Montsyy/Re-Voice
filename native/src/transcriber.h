@@ -20,14 +20,38 @@ struct TranscriptSegment {
   int64_t start_ms = 0;
   int64_t end_ms = 0;
   std::string text;
+  float confidence = 1.0f;
+};
+
+struct RecognizeOptions {
+  std::string language;
+  std::string prompt;
+  bool live = true;
+};
+
+class VoiceDetector {
+ public:
+  virtual ~VoiceDetector() = default;
+  virtual std::size_t windowSamples() const = 0;
+  virtual void reset() = 0;
+  virtual bool detect(const float* samples, std::size_t windows, float* probabilities) = 0;
 };
 
 class SpeechRecognizer {
  public:
   virtual ~SpeechRecognizer() = default;
-  virtual bool recognize(const float* samples, std::size_t count, const std::string& language,
-                         const std::string& prompt, const std::function<bool()>& aborted,
-                         std::vector<TranscriptSegment>& out) = 0;
+  virtual bool recognize(const float* samples, std::size_t count, const RecognizeOptions& options,
+                         const std::function<bool()>& aborted, std::vector<TranscriptSegment>& out) = 0;
+  virtual VoiceDetector* voiceDetector() { return nullptr; }
+};
+
+struct ChunkPolicy {
+  uint32_t max_chunk_ms;
+  uint32_t end_silence_ms;
+  uint32_t short_end_silence_ms;
+  uint32_t long_speech_ms;
+  uint32_t min_speech_ms;
+  uint32_t pad_ms;
 };
 
 struct TranscriberStatus {
@@ -48,6 +72,11 @@ class Transcriber {
   static constexpr uint32_t kMaxChunkMs = 12000;
   static constexpr uint32_t kSilenceCutMs = 500;
   static constexpr uint32_t kRingSeconds = 30;
+  static constexpr float kSpeechOn = 0.5f;
+  static constexpr float kSpeechOff = 0.35f;
+  static constexpr float kMinConfidence = 0.4f;
+  static constexpr ChunkPolicy kLivePolicy{10000, 500, 900, 2000, 250, 200};
+  static constexpr ChunkPolicy kFilePolicy{25000, 700, 1400, 5000, 250, 250};
 
   Transcriber();
   ~Transcriber();
@@ -57,7 +86,7 @@ class Transcriber {
 
   bool setRecognizer(std::shared_ptr<SpeechRecognizer> recognizer);
   bool hasRecognizer() const;
-  bool begin(uint32_t input_rate, const std::string& language);
+  bool begin(uint32_t input_rate, const std::string& language, bool live = true);
   std::size_t push(const float* mono, std::size_t frames);
   bool pushWait(const float* mono, std::size_t frames);
   void finish();
@@ -73,10 +102,20 @@ class Transcriber {
  private:
   void run();
   void drainInput();
+  struct ChunkPlan {
+    std::size_t recognize = 0;
+    std::size_t erase = 0;
+  };
+
+  void updateVoiceProbabilities();
   bool processReady(bool flush);
+  ChunkPlan planChunk(bool flush) const;
+  ChunkPlan planVoiceChunk(bool flush) const;
   std::size_t findCut(bool flush) const;
   bool isSilentChunk(const float* data, std::size_t count) const;
-  void recognizeChunk(std::size_t count);
+  void recognizeChunk(std::size_t count, bool voiced);
+  void erasePending(std::size_t count);
+  void acceptSegments(std::vector<TranscriptSegment>& found, int64_t offset_ms, int64_t length_ms);
   void endSession();
 
   mutable std::mutex mutex_;
@@ -89,6 +128,9 @@ class Transcriber {
   std::shared_ptr<SpeechRecognizer> recognizer_;
   std::shared_ptr<SpeechRecognizer> session_recognizer_;
   std::string language_;
+  bool live_ = true;
+  VoiceDetector* detector_ = nullptr;
+  std::vector<float> voice_probs_;
   std::atomic<uint32_t> input_rate_{kRate};
 
   SpscRingBuffer<float> ring_;
@@ -98,6 +140,7 @@ class Transcriber {
   std::vector<float> pending_;
   uint64_t pending_start_ = 0;
   std::string prompt_;
+  std::string last_text_key_;
 
   std::vector<TranscriptSegment> segments_;
 

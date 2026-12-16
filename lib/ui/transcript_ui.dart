@@ -445,8 +445,9 @@ class TranscriptionSettingsSheet extends StatelessWidget {
               ],
               const SizedBox(height: 12),
               Text(
-                'Model diunduh dari huggingface.co (ggerganov/whisper.cpp). Bila perangkat lambat, pilih Tiny '
-                'atau gunakan transkrip setelah rekaman selesai dari menu rekaman.',
+                'Model diunduh dari huggingface.co (ggerganov/whisper.cpp). Untuk Bahasa Indonesia, Small atau '
+                'Large v3 Turbo jauh lebih akurat. Bila transkrip langsung tertinggal, pilih model yang lebih '
+                'kecil atau transkrip setelah rekaman selesai dari menu rekaman.',
                 style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
               ),
             ],

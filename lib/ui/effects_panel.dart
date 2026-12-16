@@ -139,6 +139,7 @@ class SignalChain extends StatelessWidget {
       EffectKind.gain: 'Gain',
       EffectKind.noiseSuppression: 'NS',
       EffectKind.gate: 'Gate',
+      EffectKind.equalizer: 'EQ',
       EffectKind.compressor: 'Comp',
     };
 
