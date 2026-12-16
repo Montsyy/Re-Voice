@@ -5,6 +5,7 @@ import '../state/recorder_controller.dart';
 import 'app_scope.dart';
 import 'effects_panel.dart';
 import 'settings_sheet.dart';
+import 'transcript_ui.dart';
 import 'transport_controls.dart';
 import 'vu_meter.dart';
 import 'waveform_view.dart';
@@ -16,7 +17,9 @@ class RecorderPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final recorder = AppScope.of(context).recorder;
+    final services = AppScope.of(context);
+    final recorder = services.recorder;
+    final transcription = services.transcription;
     return LayoutBuilder(
       builder: (context, constraints) {
         if (constraints.maxWidth >= wideBreakpoint) {
@@ -38,6 +41,8 @@ class RecorderPage extends StatelessWidget {
                         child: TransportControls(recorder: recorder),
                       ),
                     ),
+                    const SizedBox(height: 12),
+                    LiveTranscriptCard(transcription: transcription, recorder: recorder),
                   ],
                 ),
               ),
@@ -58,6 +63,8 @@ class RecorderPage extends StatelessWidget {
                   WaveformCard(recorder: recorder, height: 120),
                   const SizedBox(height: 12),
                   MetersCard(recorder: recorder),
+                  const SizedBox(height: 12),
+                  LiveTranscriptCard(transcription: transcription, recorder: recorder),
                   const SizedBox(height: 16),
                   EffectsPanel(recorder: recorder, scrollable: false),
                 ],

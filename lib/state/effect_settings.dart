@@ -3,11 +3,23 @@ import 'dart:math' as math;
 import '../ffi/audio_bindings.dart';
 
 enum EffectKind {
+  highPass(
+    EngineParam.hpfEnabled,
+    [EngineParam.hpfCutoffHz],
+    'High-Pass Filter',
+    'Membuang dengung, rumble, dan suara angin di frekuensi rendah.',
+  ),
   gain(
     EngineParam.gainEnabled,
     [EngineParam.gainDb],
     'Gain',
     'Pre-amp digital sebelum efek lain.',
+  ),
+  noiseSuppression(
+    EngineParam.nsEnabled,
+    [EngineParam.nsAmount],
+    'Noise Suppression',
+    'Peredam bising berbasis RNNoise untuk kipas, AC, dan dengung konstan.',
   ),
   gate(
     EngineParam.gateEnabled,
@@ -38,7 +50,7 @@ enum EffectKind {
 
 enum SliderScale { linear, logarithmic }
 
-enum ParamUnit { decibel, milliseconds, ratio }
+enum ParamUnit { decibel, milliseconds, ratio, hertz, percent }
 
 class ParamPresentation {
   const ParamPresentation({required this.label, required this.unit, this.scale = SliderScale.linear, this.signed = false});
@@ -67,9 +79,14 @@ extension EngineParamPresentation on EngineParam {
         EngineParam.compReleaseMs =>
           const ParamPresentation(label: 'Release', unit: ParamUnit.milliseconds, scale: SliderScale.logarithmic),
         EngineParam.compMakeupDb => const ParamPresentation(label: 'Makeup', unit: ParamUnit.decibel, signed: true),
+        EngineParam.hpfCutoffHz =>
+          const ParamPresentation(label: 'Cutoff', unit: ParamUnit.hertz, scale: SliderScale.logarithmic),
+        EngineParam.nsAmount => const ParamPresentation(label: 'Kekuatan', unit: ParamUnit.percent),
         EngineParam.gainEnabled ||
         EngineParam.gateEnabled ||
-        EngineParam.compEnabled =>
+        EngineParam.compEnabled ||
+        EngineParam.hpfEnabled ||
+        EngineParam.nsEnabled =>
           const ParamPresentation(label: 'Aktif', unit: ParamUnit.ratio),
       };
 
@@ -98,6 +115,8 @@ extension EngineParamPresentation on EngineParam {
       ParamUnit.decibel => 0.1,
       ParamUnit.milliseconds => v < 10 ? 0.1 : 1.0,
       ParamUnit.ratio => 0.1,
+      ParamUnit.hertz => 1.0,
+      ParamUnit.percent => 1.0,
     };
     final snapped = (v / step).roundToDouble() * step;
     return clamp(double.parse(snapped.toStringAsFixed(1)));
@@ -114,6 +133,10 @@ extension EngineParamPresentation on EngineParam {
         return v < 10 ? '${v.toStringAsFixed(1)} ms' : '${v.round()} ms';
       case ParamUnit.ratio:
         return '${v.toStringAsFixed(1)}:1';
+      case ParamUnit.hertz:
+        return '${v.round()} Hz';
+      case ParamUnit.percent:
+        return '${v.round()}%';
     }
   }
 }
@@ -218,15 +241,17 @@ const List<EffectPreset> kEffectPresets = [
     id: 'neutral',
     name: 'Netral',
     description: 'Semua efek kembali ke pengaturan bawaan.',
-    scope: {EffectKind.gain, EffectKind.gate, EffectKind.compressor},
+    scope: {EffectKind.highPass, EffectKind.gain, EffectKind.noiseSuppression, EffectKind.gate, EffectKind.compressor},
     values: {},
   ),
   EffectPreset(
     id: 'podcast',
     name: 'Vokal / Podcast',
-    description: 'Gate lembut dan kompresi sedang untuk suara bicara.',
-    scope: {EffectKind.gate, EffectKind.compressor},
+    description: 'High-pass, gate lembut, dan kompresi sedang untuk suara bicara.',
+    scope: {EffectKind.highPass, EffectKind.gate, EffectKind.compressor},
     values: {
+      EngineParam.hpfEnabled: 1,
+      EngineParam.hpfCutoffHz: 90,
       EngineParam.gateEnabled: 1,
       EngineParam.gateThresholdDb: -55,
       EngineParam.gateAttackMs: 2,
@@ -243,9 +268,13 @@ const List<EffectPreset> kEffectPresets = [
   EffectPreset(
     id: 'noisy-room',
     name: 'Ruang Bising',
-    description: 'Gate lebih ketat untuk menekan kebisingan ruangan.',
-    scope: {EffectKind.gate, EffectKind.compressor},
+    description: 'Noise suppression, high-pass, dan gate untuk menekan kebisingan ruangan.',
+    scope: {EffectKind.highPass, EffectKind.noiseSuppression, EffectKind.gate, EffectKind.compressor},
     values: {
+      EngineParam.hpfEnabled: 1,
+      EngineParam.hpfCutoffHz: 110,
+      EngineParam.nsEnabled: 1,
+      EngineParam.nsAmount: 100,
       EngineParam.gateEnabled: 1,
       EngineParam.gateThresholdDb: -42,
       EngineParam.gateAttackMs: 1,
@@ -262,9 +291,11 @@ const List<EffectPreset> kEffectPresets = [
   EffectPreset(
     id: 'acoustic',
     name: 'Musik Akustik',
-    description: 'Tanpa gate, kompresi ringan agar transien tetap alami.',
-    scope: {EffectKind.gate, EffectKind.compressor},
+    description: 'Tanpa gate dan peredam bising, kompresi ringan agar transien tetap alami.',
+    scope: {EffectKind.highPass, EffectKind.noiseSuppression, EffectKind.gate, EffectKind.compressor},
     values: {
+      EngineParam.hpfEnabled: 1,
+      EngineParam.hpfCutoffHz: 50,
       EngineParam.gateEnabled: 0,
       EngineParam.compEnabled: 1,
       EngineParam.compThresholdDb: -18,

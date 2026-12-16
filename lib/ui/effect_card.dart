@@ -7,7 +7,9 @@ import '../state/meter_state.dart';
 import 'theme.dart';
 
 IconData effectIcon(EffectKind kind) => switch (kind) {
+      EffectKind.highPass => Icons.filter_alt_outlined,
       EffectKind.gain => Icons.tune_rounded,
+      EffectKind.noiseSuppression => Icons.noise_aware_rounded,
       EffectKind.gate => Icons.door_front_door_outlined,
       EffectKind.compressor => Icons.compress_rounded,
     };
@@ -35,7 +37,15 @@ class EffectCard extends StatelessWidget {
     final theme = Theme.of(context);
     final enabled = settings.isEnabled(kind);
     final status = switch (kind) {
-      EffectKind.gain => _GainBadge(text: enabled ? 'Aktif' : 'Bypass'),
+      EffectKind.highPass => _GainBadge(
+          key: const Key('hpf-status'),
+          text: enabled ? '${settings[EngineParam.hpfCutoffHz].round()} Hz' : 'Bypass',
+        ),
+      EffectKind.gain => _GainBadge(key: const Key('gain-status'), text: enabled ? 'Aktif' : 'Bypass'),
+      EffectKind.noiseSuppression => _GainBadge(
+          key: const Key('ns-status'),
+          text: enabled ? 'Aktif ${settings[EngineParam.nsAmount].round()}%' : 'Bypass',
+        ),
       EffectKind.gate => GateIndicator(meters: meters, enabled: enabled),
       EffectKind.compressor => GainReductionMeter(meters: meters, enabled: enabled),
     };
@@ -150,7 +160,7 @@ class ParamSlider extends StatelessWidget {
 }
 
 class _GainBadge extends StatelessWidget {
-  const _GainBadge({required this.text});
+  const _GainBadge({super.key, required this.text});
 
   final String text;
 
@@ -159,7 +169,6 @@ class _GainBadge extends StatelessWidget {
     final theme = Theme.of(context);
     return Text(
       text,
-      key: const Key('gain-status'),
       style: theme.textTheme.labelLarge?.copyWith(
         fontFeatures: kTabularFigures,
         color: theme.colorScheme.onSurfaceVariant,

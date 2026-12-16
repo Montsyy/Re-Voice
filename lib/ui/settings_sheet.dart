@@ -4,6 +4,7 @@ import '../ffi/audio_bindings.dart';
 import '../state/recording_settings.dart';
 import 'app_scope.dart';
 import 'formatters.dart';
+import 'theme.dart';
 
 Future<void> showRecordingSettingsSheet(BuildContext context) {
   return showModalBottomSheet<void>(
@@ -120,22 +121,10 @@ class RecordingSettingsSheet extends StatelessWidget {
               const SizedBox(height: 20),
               Text('Format file rekaman', style: theme.textTheme.titleSmall),
               const SizedBox(height: 8),
-              SegmentedButton<SampleFormat>(
-                key: const Key('format-selector'),
-                segments: [
-                  for (final format in SampleFormat.values)
-                    ButtonSegment<SampleFormat>(value: format, label: Text(format.shortLabel)),
-                ],
-                selected: {settings.sampleFormat},
-                onSelectionChanged: locked
-                    ? null
-                    : (selection) =>
-                        recorder.updateRecordingSettings(settings.copyWith(sampleFormat: selection.first)),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '${settings.sampleFormat.label}. ${settings.sampleFormat.description}',
-                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              RecordingFormatSelector(
+                settings: settings,
+                enabled: !locked,
+                onChanged: recorder.updateRecordingSettings,
               ),
               const SizedBox(height: 12),
               ListTile(
@@ -149,6 +138,164 @@ class RecordingSettingsSheet extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class RecordingFormatSelector extends StatelessWidget {
+  const RecordingFormatSelector({super.key, required this.settings, required this.enabled, required this.onChanged});
+
+  static const List<AudioFormat> order = [
+    AudioFormat.opus,
+    AudioFormat.flac,
+    AudioFormat.wav16,
+    AudioFormat.wav24,
+    AudioFormat.wavFloat,
+  ];
+
+  final RecordingSettings settings;
+  final bool enabled;
+  final ValueChanged<RecordingSettings> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      key: const Key('format-selector'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final format in order)
+          _FormatTile(
+            format: format,
+            selected: settings.format == format,
+            sizePerMinute: settings.copyWith(format: format).bytesPerMinute(),
+            enabled: enabled,
+            onTap: () => onChanged(settings.copyWith(format: format)),
+          ),
+        if (settings.format == AudioFormat.opus) ...[
+          const SizedBox(height: 12),
+          Text('Bitrate Opus', style: theme.textTheme.labelLarge),
+          const SizedBox(height: 8),
+          Wrap(
+            key: const Key('opus-bitrate-selector'),
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final kbps in RecordingSettings.opusBitrates)
+                ChoiceChip(
+                  key: Key('opus-bitrate-$kbps'),
+                  label: Text('$kbps kbps'),
+                  selected: settings.opusBitrateKbps == kbps,
+                  onSelected: enabled ? (_) => onChanged(settings.copyWith(opusBitrateKbps: kbps)) : null,
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            opusBitrateHint(settings.opusBitrateKbps),
+            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+String opusBitrateHint(int kbps) {
+  if (kbps <= 16) {
+    return 'Paling hemat. Cukup untuk catatan suara dan rapat, kualitas mirip telepon jernih.';
+  }
+  if (kbps <= 32) {
+    return 'Disarankan untuk suara: jernih dan sangat hemat ruang.';
+  }
+  if (kbps <= 64) {
+    return 'Kualitas tinggi untuk podcast dan suara dengan musik latar.';
+  }
+  return 'Hampir transparan, cocok untuk musik.';
+}
+
+class _FormatTile extends StatelessWidget {
+  const _FormatTile({
+    required this.format,
+    required this.selected,
+    required this.sizePerMinute,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final AudioFormat format;
+  final bool selected;
+  final int sizePerMinute;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Material(
+        color: selected ? scheme.primary.withValues(alpha: 0.12) : Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: selected ? scheme.primary : scheme.outlineVariant),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: Key('format-${format.name}'),
+          onTap: enabled ? onTap : null,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+            child: Row(
+              children: [
+                Icon(
+                  selected ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded,
+                  color: selected ? scheme.primary : scheme.outline,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(child: Text(format.label, style: theme.textTheme.titleSmall)),
+                          if (format.spaceSaving) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: scheme.tertiary.withValues(alpha: 0.18),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                format == AudioFormat.opus ? 'Paling hemat' : 'Hemat',
+                                style: theme.textTheme.labelSmall?.copyWith(color: scheme.tertiary),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        format.recordingDescription,
+                        style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  format == AudioFormat.flac ? '~${formatBytes(sizePerMinute)}/mnt' : '${formatBytes(sizePerMinute)}/mnt',
+                  key: Key('format-size-${format.name}'),
+                  style: theme.textTheme.labelMedium?.copyWith(fontFeatures: kTabularFigures),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

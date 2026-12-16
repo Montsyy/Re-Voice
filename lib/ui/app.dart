@@ -29,6 +29,7 @@ class _RevoiceAppState extends State<RevoiceApp> {
       onExitRequested: _onExitRequested,
     );
     unawaited(widget.services.recorder.initialize());
+    unawaited(widget.services.transcription.initialize());
   }
 
   Future<AppExitResponse> _onExitRequested() async {

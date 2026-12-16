@@ -13,7 +13,10 @@
 #include "dsp_chain.h"
 #include "dsp_common.h"
 #include "gain.h"
+#include "high_pass.h"
 #include "noise_gate.h"
+#include "noise_suppressor.h"
+#include "resampler.h"
 #include "spsc_ring_buffer.h"
 #include "wav_writer.h"
 
@@ -567,6 +570,12 @@ void testParameterBank() {
   CHECK(!bank.set(RV_PARAM_COUNT, 0.0f));
   CHECK(!bank.set(RV_PARAM_GAIN_DB, std::nanf("")));
   CHECK(!bank.set(RV_PARAM_GAIN_DB, INFINITY));
+  CHECK_NEAR(bank.get(RV_PARAM_HPF_CUTOFF_HZ), 100.0, 1e-9);
+  CHECK(bank.get(RV_PARAM_HPF_ENABLED) == 0.0f && bank.get(RV_PARAM_NS_ENABLED) == 0.0f);
+  CHECK(bank.set(RV_PARAM_HPF_CUTOFF_HZ, 10.0f));
+  CHECK_NEAR(bank.get(RV_PARAM_HPF_CUTOFF_HZ), 40.0, 1e-9);
+  CHECK(bank.set(RV_PARAM_NS_ENABLED, 0.6f));
+  CHECK(bank.get(RV_PARAM_NS_ENABLED) == 1.0f);
   for (int id = 0; id < RV_PARAM_COUNT; ++id) {
     const ParamSpec* spec = findParamSpec(id);
     CHECK(spec != nullptr);
@@ -620,6 +629,8 @@ void testChainAllBypassedIsBitExact() {
   params.set(RV_PARAM_COMP_ENABLED, 0.0f);
   params.set(RV_PARAM_COMP_THRESHOLD_DB, -50.0f);
   params.set(RV_PARAM_COMP_MAKEUP_DB, 12.0f);
+  params.set(RV_PARAM_HPF_CUTOFF_HZ, 250.0f);
+  params.set(RV_PARAM_NS_AMOUNT, 50.0f);
   DspChain chain;
   chain.prepare(kSampleRate, 2, params);
   auto signal = sineSignal(330.0f, -18.0f, frames(0.5f), 2);
@@ -703,6 +714,264 @@ void testChainNumericalSafety() {
   CHECK(allFinite(signal));
   const MeterSnapshot m = chain.meters();
   CHECK(std::isfinite(m.output_peak_db) && std::isfinite(m.output_rms_db) && std::isfinite(m.gate_gain_db));
+}
+
+float sampleRmsDb(const std::vector<float>& signal, int from, int to) {
+  double sum = 0.0;
+  for (int i = from; i < to; ++i) {
+    const double v = signal[static_cast<std::size_t>(i)];
+    sum += v * v;
+  }
+  return powerToDb(static_cast<float>(sum / std::max(1, to - from)));
+}
+
+std::vector<float> sineAt(float frequency, float amplitude, float rate, int count) {
+  std::vector<float> out(static_cast<std::size_t>(count));
+  for (int i = 0; i < count; ++i) {
+    out[static_cast<std::size_t>(i)] =
+        amplitude * static_cast<float>(std::sin(2.0 * kPi * frequency * i / static_cast<double>(rate)));
+  }
+  return out;
+}
+
+std::vector<float> runResampler(StreamResampler& resampler, const std::vector<float>& input, int block) {
+  std::vector<float> output;
+  std::vector<float> scratch(static_cast<std::size_t>(resampler.maxOutputFor(block)));
+  for (std::size_t offset = 0; offset < input.size(); offset += static_cast<std::size_t>(block)) {
+    const int n = static_cast<int>(std::min<std::size_t>(static_cast<std::size_t>(block), input.size() - offset));
+    const int produced = resampler.process(input.data() + offset, n, scratch.data(), static_cast<int>(scratch.size()));
+    output.insert(output.end(), scratch.begin(), scratch.begin() + produced);
+  }
+  return output;
+}
+
+int zeroCrossings(const std::vector<float>& signal, int from, int to) {
+  int count = 0;
+  for (int i = from + 1; i < to; ++i) {
+    if ((signal[static_cast<std::size_t>(i - 1)] < 0.0f) != (signal[static_cast<std::size_t>(i)] < 0.0f)) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+void testResamplerConvertsRateAndPreservesLevel() {
+  for (const int block : {1, 37, 512, 1024}) {
+    StreamResampler up;
+    up.prepare(44100.0, 48000.0, 1024);
+    const auto input = sineAt(1000.0f, 0.5f, 44100.0f, 44100);
+    const auto output = runResampler(up, input, block);
+    CHECK(std::abs(static_cast<int>(output.size()) - 48000) <= 40);
+    CHECK_NEAR(sampleRmsDb(output, 4800, 43200), gainToDb(0.5f / std::sqrt(2.0f)), 0.05);
+    CHECK(std::abs(zeroCrossings(output, 4800, 43200) - 1600) <= 2);
+  }
+  StreamResampler down;
+  down.prepare(48000.0, 44100.0, 1024);
+  const auto passband = runResampler(down, sineAt(5000.0f, 0.5f, 48000.0f, 48000), 480);
+  CHECK(std::abs(static_cast<int>(passband.size()) - 44100) <= 40);
+  CHECK_NEAR(sampleRmsDb(passband, 4410, 39690), gainToDb(0.5f / std::sqrt(2.0f)), 0.05);
+  StreamResampler alias;
+  alias.prepare(48000.0, 44100.0, 1024);
+  const auto stopband = runResampler(alias, sineAt(23500.0f, 0.5f, 48000.0f, 48000), 480);
+  CHECK(sampleRmsDb(stopband, 4410, 39690) < -60.0f);
+  StreamResampler same;
+  same.prepare(48000.0, 48000.0, 256);
+  CHECK(same.passthrough());
+}
+
+void testHighPassResponse() {
+  HighPassFilter hpf;
+  hpf.prepare(kSampleRate, 1);
+  hpf.setParameters(true, 100.0f);
+  hpf.reset();
+  CHECK_NEAR(hpf.magnitudeDb(100.0f), -3.01, 0.05);
+  CHECK_NEAR(hpf.magnitudeDb(50.0f), -24.08, 0.2);
+  CHECK_NEAR(hpf.magnitudeDb(1000.0f), 0.0, 0.01);
+  for (const auto& probe : {std::pair<float, float>{30.0f, -40.0f}, std::pair<float, float>{1000.0f, -0.05f}}) {
+    HighPassFilter filter;
+    filter.prepare(kSampleRate, 2);
+    filter.setParameters(true, 120.0f);
+    filter.reset();
+    auto signal = sineSignal(probe.first, -6.0f, frames(2.0f), 2);
+    processInBlocks(filter, signal, 2);
+    const float level = peakDb(signal, frames(1.0f), frames(2.0f), 2) + 6.0f;
+    if (probe.first < 100.0f) {
+      CHECK(level < probe.second);
+    } else {
+      CHECK(level > probe.second && level < 0.05f);
+    }
+  }
+}
+
+void testHighPassCutoffSweepIsSmoothAndBypassExact() {
+  HighPassFilter hpf;
+  hpf.prepare(44100.0f, 1);
+  hpf.setParameters(true, 40.0f);
+  hpf.reset();
+  auto signal = sineSignal(440.0f, -6.0f, frames(1.0f));
+  const int total = frames(1.0f);
+  for (int offset = 0; offset < total; offset += 256) {
+    hpf.setParameters(true, offset < total / 2 ? 250.0f : 40.0f);
+    hpf.process(signal.data() + offset, std::min(256, total - offset));
+  }
+  CHECK(allFinite(signal));
+  const float natural = dbToGain(-6.0f) * 2.0f * static_cast<float>(kPi) * 440.0f / 44100.0f;
+  CHECK(maxStep(signal, frames(0.1f), total) < natural * 1.3f);
+
+  HighPassFilter off;
+  off.prepare(kSampleRate, 2);
+  off.setParameters(false, 200.0f);
+  off.reset();
+  auto noise = noiseSignal(-20.0f, frames(0.5f), 2);
+  const auto original = noise;
+  processInBlocks(off, noise, 2);
+  CHECK(noise == original);
+}
+
+std::vector<float> runSuppressor(NoiseSuppressor& ns, std::vector<float> signal, int channels, int block) {
+  processInBlocks(ns, signal, channels, block);
+  return signal;
+}
+
+void testNoiseSuppressorDryPathLatencyIsExact() {
+  NoiseSuppressor ns;
+  ns.prepare(kSampleRate, 1);
+  ns.setParameters(true, 0.0f);
+  ns.reset();
+  const auto input = noiseSignal(-20.0f, frames(1.0f), 1);
+  const auto output = runSuppressor(ns, input, 1, 333);
+  const int delay = ns.latencyFrames() + NoiseSuppressor::kModelDelaySamples;
+  bool exact = true;
+  for (int i = delay; i < static_cast<int>(input.size()); ++i) {
+    if (output[static_cast<std::size_t>(i)] != input[static_cast<std::size_t>(i - delay)]) {
+      exact = false;
+      break;
+    }
+  }
+  CHECK(exact);
+  CHECK(ns.underruns() == 0);
+}
+
+void testNoiseSuppressorReducesStationaryNoise() {
+  for (const float rate : {48000.0f, 44100.0f}) {
+    for (const int channels : {1, 2}) {
+      NoiseSuppressor ns;
+      ns.prepare(rate, channels);
+      ns.setParameters(true, 100.0f);
+      ns.reset();
+      const int count = static_cast<int>(rate * 4.0f);
+      auto noise = noiseSignal(-35.0f, count, channels);
+      const float before = sampleRmsDb(noise, count * channels / 2, count * channels);
+      const auto output = runSuppressor(ns, noise, channels, 441);
+      const float after = sampleRmsDb(output, count * channels / 2, count * channels);
+      CHECK(after < before - 12.0f);
+      CHECK(allFinite(output));
+      CHECK(ns.underruns() == 0);
+    }
+  }
+}
+
+void testNoiseSuppressorWetPathIsAligned() {
+  for (const float rate : {48000.0f, 44100.0f}) {
+    const int count = static_cast<int>(rate * 2.0f);
+    std::vector<float> input(static_cast<std::size_t>(count));
+    for (int i = 0; i < count; ++i) {
+      const double t = i / static_cast<double>(rate);
+      const double envelope = 0.5 + 0.5 * std::sin(2.0 * kPi * 3.0 * t);
+      double v = 0.0;
+      for (int h = 1; h <= 20; ++h) {
+        v += std::sin(2.0 * kPi * 140.0 * h * t + h * 0.7) / h;
+      }
+      input[static_cast<std::size_t>(i)] = static_cast<float>(0.15 * envelope * v);
+    }
+    NoiseSuppressor dry_ns;
+    dry_ns.prepare(rate, 1);
+    dry_ns.setParameters(true, 0.0f);
+    dry_ns.reset();
+    NoiseSuppressor wet_ns;
+    wet_ns.prepare(rate, 1);
+    wet_ns.setParameters(true, 100.0f);
+    wet_ns.reset();
+    const auto dry = runSuppressor(dry_ns, input, 1, 256);
+    const auto wet = runSuppressor(wet_ns, input, 1, 256);
+    int best_lag = 0;
+    double best = -1.0e30;
+    for (int lag = -64; lag <= 64; ++lag) {
+      double sum = 0.0;
+      for (int i = count / 2; i < count - 64; ++i) {
+        sum += static_cast<double>(dry[static_cast<std::size_t>(i)]) * wet[static_cast<std::size_t>(i + lag)];
+      }
+      if (sum > best) {
+        best = sum;
+        best_lag = lag;
+      }
+    }
+    CHECK(best_lag == 0);
+    CHECK(sampleRmsDb(wet, count / 2, count) > sampleRmsDb(dry, count / 2, count) - 6.0f);
+  }
+}
+
+void testNoiseSuppressorBlockSizesAndToggle() {
+  for (const int block : {1, 7, 333, 1024, 4096}) {
+    NoiseSuppressor ns;
+    ns.prepare(44100.0f, 2);
+    ns.setParameters(true, 100.0f);
+    ns.reset();
+    const auto output = runSuppressor(ns, noiseSignal(-30.0f, 44100, 2), 2, block);
+    CHECK(ns.underruns() == 0);
+    CHECK(allFinite(output));
+  }
+  NoiseSuppressor ns;
+  ns.prepare(kSampleRate, 1);
+  ns.setParameters(false, 100.0f);
+  ns.reset();
+  auto signal = sineSignal(200.0f, -12.0f, frames(2.0f));
+  const auto original = signal;
+  const int total = frames(2.0f);
+  for (int offset = 0; offset < total; offset += 480) {
+    if (offset == frames(0.5f)) {
+      ns.setParameters(true, 100.0f);
+    }
+    if (offset == frames(1.5f)) {
+      ns.setParameters(false, 100.0f);
+    }
+    ns.process(signal.data() + offset, std::min(480, total - offset));
+  }
+  const float amplitude = dbToGain(-12.0f);
+  const float natural = amplitude * 2.0f * static_cast<float>(kPi) * 200.0f / kSampleRate;
+  const float ramp = 2.0f * amplitude / static_cast<float>(frames(BypassFader::kRampMs * 0.001f));
+  CHECK(maxStep(signal, 0, total) <= natural * 1.5f + ramp * 1.5f);
+  bool exact_before = true;
+  for (int i = 0; i < frames(0.5f); ++i) {
+    exact_before = exact_before && signal[static_cast<std::size_t>(i)] == original[static_cast<std::size_t>(i)];
+  }
+  CHECK(exact_before);
+  bool exact_after = true;
+  for (int i = frames(1.6f); i < total; ++i) {
+    exact_after = exact_after && signal[static_cast<std::size_t>(i)] == original[static_cast<std::size_t>(i)];
+  }
+  CHECK(exact_after);
+}
+
+void testChainWithNewModulesIsSafe() {
+  ParameterBank params;
+  params.set(RV_PARAM_HPF_ENABLED, 1.0f);
+  params.set(RV_PARAM_HPF_CUTOFF_HZ, 120.0f);
+  params.set(RV_PARAM_NS_ENABLED, 1.0f);
+  params.set(RV_PARAM_NS_AMOUNT, 80.0f);
+  params.set(RV_PARAM_GAIN_DB, 30.0f);
+  params.set(RV_PARAM_COMP_ENABLED, 1.0f);
+  DspChain chain;
+  chain.prepare(44100.0f, 2, params);
+  auto signal = sineSignal(40.0f, 0.0f, frames(0.5f), 2);
+  append(signal, constantSignal(1.0e-30f, frames(1.0f), 2));
+  append(signal, noiseSignal(-30.0f, frames(1.0f), 2));
+  chainInBlocks(chain, signal, params, 333);
+  CHECK(allFinite(signal));
+  const MeterSnapshot m = chain.meters();
+  CHECK(std::isfinite(m.output_peak_db) && m.voice_probability >= 0.0f && m.voice_probability <= 1.0f);
+  CHECK(chain.highPass().enabled() && chain.noiseSuppressor().enabled());
+  CHECK(chain.noiseSuppressor().underruns() == 0);
 }
 
 void testRingBufferBasics() {
@@ -923,6 +1192,14 @@ int main() {
       {"chain toggle during sine has no clicks", testChainToggleDuringSineHasNoClicks},
       {"chain clip detection", testChainClipDetection},
       {"chain numerical safety", testChainNumericalSafety},
+      {"resampler converts rate and preserves level", testResamplerConvertsRateAndPreservesLevel},
+      {"high pass response", testHighPassResponse},
+      {"high pass sweep smooth and bypass exact", testHighPassCutoffSweepIsSmoothAndBypassExact},
+      {"noise suppressor dry path latency exact", testNoiseSuppressorDryPathLatencyIsExact},
+      {"noise suppressor reduces stationary noise", testNoiseSuppressorReducesStationaryNoise},
+      {"noise suppressor wet path aligned", testNoiseSuppressorWetPathIsAligned},
+      {"noise suppressor block sizes and toggle", testNoiseSuppressorBlockSizesAndToggle},
+      {"chain with new modules is safe", testChainWithNewModulesIsSafe},
       {"ring buffer basics", testRingBufferBasics},
       {"ring buffer concurrent", testRingBufferConcurrent},
       {"wav writer pcm16", testWavWriterPcm16},

@@ -7,7 +7,9 @@
 #include "compressor.h"
 #include "dsp_common.h"
 #include "gain.h"
+#include "high_pass.h"
 #include "noise_gate.h"
+#include "noise_suppressor.h"
 
 namespace revoice::dsp {
 
@@ -38,6 +40,7 @@ struct MeterSnapshot {
   float output_rms_db = kSilenceDb;
   float gate_gain_db = 0.0f;
   float compressor_reduction_db = 0.0f;
+  float voice_probability = 0.0f;
   bool gate_open = false;
   bool clipped = false;
 };
@@ -71,6 +74,8 @@ class DspChain {
   void process(float* interleaved, int frames, const ParameterBank& params);
 
   MeterSnapshot meters() const;
+  const HighPassFilter& highPass() const { return high_pass_; }
+  const NoiseSuppressor& noiseSuppressor() const { return noise_suppressor_; }
   const Gain& gain() const { return gain_; }
   const NoiseGate& gate() const { return gate_; }
   const Compressor& compressor() const { return compressor_; }
@@ -85,7 +90,9 @@ class DspChain {
 
   float sample_rate_ = 48000.0f;
   int channels_ = 1;
+  HighPassFilter high_pass_;
   Gain gain_;
+  NoiseSuppressor noise_suppressor_;
   NoiseGate gate_;
   Compressor compressor_;
   LevelMeter input_meter_;
@@ -97,6 +104,7 @@ class DspChain {
   std::atomic<float> output_rms_db_{kSilenceDb};
   std::atomic<float> gate_gain_db_{0.0f};
   std::atomic<float> compressor_reduction_db_{0.0f};
+  std::atomic<float> voice_probability_{0.0f};
   std::atomic<bool> gate_open_{false};
   std::atomic<bool> clipped_{false};
 };

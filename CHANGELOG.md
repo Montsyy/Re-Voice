@@ -2,6 +2,26 @@
 
 Semua perubahan penting pada Revoice dicatat di sini. Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/) dan penomoran versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
+## [0.3.0] - 2026-12-16
+
+### Ditambahkan
+- High-Pass Filter (Butterworth orde 4, 40..250 Hz, default 100 Hz) dengan switch ON/OFF untuk membuang dengung, rumble, dan suara angin.
+- Noise Suppression berbasis RNNoise dengan kekuatan 0..100% dan switch ON/OFF, lebih efektif dari noise gate untuk bising konstan seperti kipas dan AC.
+- Transkrip langsung saat merekam (whisper.cpp, berjalan di perangkat) dengan pilihan bahasa dan model (Tiny, Base, Small) yang diunduh sekali. Transkrip tersimpan bersama rekaman, bisa disalin dan diekspor ke `.txt` atau subtitle `.srt`, dan rekaman lama bisa ditranskrip dari menu rekaman.
+- Editor pangkas (trim) dengan waveform, seleksi yang bisa digeser, putar seleksi, simpan sebagai baru atau timpa asli. Transkrip ikut dipangkas.
+- Rekam langsung ke format hemat ruang: Opus (16 sampai 96 kbps, default 32 kbps sekitar 240 KB per menit) atau FLAC lossless. Pengaturan menampilkan perkiraan ukuran per menit.
+- Pemutar dan daftar rekaman mendukung file FLAC dan Opus.
+- Preset efek memakai High-Pass dan Noise Suppression (Ruang Bising, Vokal / Podcast).
+
+### Diubah
+- Urutan rantai sinyal menjadi `High-Pass -> Gain -> Noise Suppression -> Noise Gate -> Compressor`.
+- Pengaturan format lama (`sampleFormat`) dimigrasikan otomatis.
+- Android: izin `INTERNET` ditambahkan untuk mengunduh model transkrip.
+
+### Teknis
+- C ABI naik ke versi 3: format rekaman `RV_FORMAT_*`, `rv_trim_audio`, `rv_audio_get_info`, `rv_audio_get_peaks`, dan fungsi `rv_engine_transcriber_*`.
+- Test baru: `test_transcriber`, test DSP High-Pass dan RNNoise, rekam FLAC/Opus, trim, serta transkrip end-to-end dengan model uji whisper.
+
 ## [0.2.0] - 2026-12-15
 
 ### Ditambahkan

@@ -8,8 +8,10 @@ import 'app_scope.dart';
 import 'export_dialog.dart';
 import 'formatters.dart';
 import 'theme.dart';
+import 'transcript_ui.dart';
+import 'trim_editor_page.dart';
 
-enum RecordingAction { play, rename, share, export, delete }
+enum RecordingAction { play, rename, trim, transcript, share, export, delete }
 
 class RecordingsPage extends StatefulWidget {
   const RecordingsPage({super.key});
@@ -91,6 +93,10 @@ class _RecordingsPageState extends State<RecordingsPage> {
         _play(item);
       case RecordingAction.rename:
         await _rename(item);
+      case RecordingAction.trim:
+        await _trim(item);
+      case RecordingAction.transcript:
+        await _transcript(item);
       case RecordingAction.share:
         await _share(item, origin);
       case RecordingAction.export:
@@ -172,6 +178,34 @@ class _RecordingsPageState extends State<RecordingsPage> {
     }
   }
 
+  Future<void> _trim(RecordingInfo item) async {
+    final services = _services!;
+    if (services.converter == null) {
+      _toast('Pemangkasan tidak tersedia pada platform ini.', error: true);
+      return;
+    }
+    final result = await openTrimEditor(context, item);
+    if (result == null || !mounted) {
+      return;
+    }
+    _toast(
+      result.mode == TrimSaveMode.copy
+          ? 'Hasil pangkas disimpan sebagai "${p.basenameWithoutExtension(result.path)}".'
+          : 'Rekaman "${item.name}" berhasil dipangkas.',
+    );
+  }
+
+  Future<void> _transcript(RecordingInfo item) async {
+    if (item.hasTranscript) {
+      await openTranscriptPage(context, item.path);
+      return;
+    }
+    final transcript = await runFileTranscription(context, item.path);
+    if (transcript != null && !transcript.isEmpty && mounted) {
+      await openTranscriptPage(context, item.path);
+    }
+  }
+
   void _play(RecordingInfo item) {
     final services = _services!;
     if (services.recorder.isRecording) {
@@ -191,6 +225,7 @@ class _RecordingsPageState extends State<RecordingsPage> {
       context: context,
       builder: (context) => RenameDialog(
         initialName: item.name,
+        extension: item.extension,
         onSubmit: (name) async {
           services.playback.release(item.path);
           try {
@@ -213,7 +248,10 @@ class _RecordingsPageState extends State<RecordingsPage> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Hapus rekaman?'),
-        content: Text('File "${item.fileName}" akan dihapus secara permanen dari perangkat.'),
+        content: Text(
+          'File "${item.fileName}"${item.hasTranscript ? ' beserta transkripnya' : ''} akan dihapus secara permanen '
+          'dari perangkat.',
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Batal')),
           FilledButton(
@@ -282,7 +320,7 @@ class _RecordingsPageState extends State<RecordingsPage> {
           child: _items.isEmpty && !_loading
               ? const _EmptyState()
               : ListenableBuilder(
-                  listenable: Listenable.merge([services.recorder, services.playback]),
+                  listenable: Listenable.merge([services.recorder, services.playback, services.transcription]),
                   builder: (context, _) => ListView.separated(
                     key: const Key('recordings-list'),
                     padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
@@ -298,6 +336,10 @@ class _RecordingsPageState extends State<RecordingsPage> {
                         playing: services.playback.isCurrent(item.path) && services.playback.isPlaying,
                         canShare: services.fileActions.canShare,
                         canExport: services.fileActions.canExport,
+                        canTrim: services.converter != null && !services.recorder.isRecording,
+                        canTranscribe: services.transcription.available &&
+                            !services.transcription.busy &&
+                            !services.recorder.isRecording,
                         onAction: (action, origin) => _handle(action, item, origin),
                       );
                     },
@@ -349,6 +391,8 @@ class RecordingTile extends StatelessWidget {
     required this.canShare,
     required this.canExport,
     required this.onAction,
+    this.canTrim = true,
+    this.canTranscribe = true,
   });
 
   final RecordingInfo item;
@@ -358,18 +402,22 @@ class RecordingTile extends StatelessWidget {
   final bool playing;
   final bool canShare;
   final bool canExport;
+  final bool canTrim;
+  final bool canTranscribe;
   final void Function(RecordingAction action, Rect? origin) onAction;
 
   String _subtitle() {
     if (active) {
       return 'Sedang merekam...';
     }
-    final wav = item.wav;
+    final audio = item.audio;
+    final duration = audio?.duration;
     final parts = <String>[
       formatDateTime(item.modified),
-      if (wav != null) formatDuration(wav.duration),
-      if (wav != null) '${formatSampleRate(wav.sampleRate)} ${formatChannels(wav.channels)}',
+      if (duration != null) formatDuration(duration),
+      if (audio != null) '${audio.formatLabel} ${formatSampleRate(audio.displaySampleRate)} ${formatChannels(audio.channels)}',
       formatBytes(item.sizeBytes),
+      if (item.hasTranscript) 'Transkrip',
     ];
     return parts.join(' · ');
   }
@@ -396,7 +444,15 @@ class RecordingTile extends StatelessWidget {
               onPressed: canPlay ? () => onAction(RecordingAction.play, null) : null,
               icon: Icon(playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
             ),
-      title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+      title: Row(
+        children: [
+          Flexible(child: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
+          if (item.hasTranscript) ...[
+            const SizedBox(width: 6),
+            Icon(Icons.subtitles_outlined, size: 16, color: theme.colorScheme.primary),
+          ],
+        ],
+      ),
       subtitle: Text(
         _subtitle(),
         maxLines: 2,
@@ -424,6 +480,19 @@ class RecordingTile extends StatelessWidget {
                     value: RecordingAction.rename,
                     child: ListTile(leading: Icon(Icons.drive_file_rename_outline_rounded), title: Text('Ganti nama')),
                   ),
+                  PopupMenuItem(
+                    value: RecordingAction.trim,
+                    enabled: canTrim,
+                    child: const ListTile(leading: Icon(Icons.content_cut_rounded), title: Text('Pangkas...')),
+                  ),
+                  PopupMenuItem(
+                    value: RecordingAction.transcript,
+                    enabled: item.hasTranscript || canTranscribe,
+                    child: ListTile(
+                      leading: const Icon(Icons.subtitles_outlined),
+                      title: Text(item.hasTranscript ? 'Lihat transkrip' : 'Buat transkrip'),
+                    ),
+                  ),
                   if (canShare)
                     const PopupMenuItem(
                       value: RecordingAction.share,
@@ -450,9 +519,10 @@ class RecordingTile extends StatelessWidget {
 }
 
 class RenameDialog extends StatefulWidget {
-  const RenameDialog({super.key, required this.initialName, required this.onSubmit});
+  const RenameDialog({super.key, required this.initialName, required this.onSubmit, this.extension = '.wav'});
 
   final String initialName;
+  final String extension;
   final Future<String?> Function(String name) onSubmit;
 
   @override
@@ -508,7 +578,7 @@ class _RenameDialogState extends State<RenameDialog> {
         enabled: !_saving,
         decoration: InputDecoration(
           labelText: 'Nama file',
-          suffixText: RecordingsRepository.extension,
+          suffixText: widget.extension,
           errorText: _error,
           errorMaxLines: 3,
         ),

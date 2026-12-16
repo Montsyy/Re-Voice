@@ -8,12 +8,24 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'audio_export.dart';
 
+enum TextExportKind {
+  plain('txt', 'Teks', 'text/plain'),
+  subtitle('srt', 'Subtitle SRT', 'application/x-subrip');
+
+  const TextExportKind(this.extension, this.label, this.mimeType);
+
+  final String extension;
+  final String label;
+  final String mimeType;
+}
+
 abstract interface class FileActions {
   bool get canShare;
   bool get canExport;
   bool get canOpenFolder;
   Future<void> share(String path, {required String mimeType, Rect? origin});
   Future<String?> pickExportTarget(String suggestedName, ExportFormat format);
+  Future<String?> pickTextTarget(String suggestedName, TextExportKind kind);
   Future<bool> openFolder(String directory);
 }
 
@@ -75,6 +87,26 @@ class PlatformFileActions implements FileActions {
     var target = location.path;
     if (p.extension(target).toLowerCase() != '.${format.extension}') {
       target = '$target.${format.extension}';
+    }
+    return target;
+  }
+
+  @override
+  Future<String?> pickTextTarget(String suggestedName, TextExportKind kind) async {
+    final location = await getSaveLocation(
+      acceptedTypeGroups: [
+        XTypeGroup(label: kind.label, extensions: [kind.extension], mimeTypes: [kind.mimeType]),
+      ],
+      suggestedName: suggestedName,
+      confirmButtonText: 'Ekspor',
+      canCreateDirectories: true,
+    );
+    if (location == null) {
+      return null;
+    }
+    var target = location.path;
+    if (p.extension(target).toLowerCase() != '.${kind.extension}') {
+      target = '$target.${kind.extension}';
     }
     return target;
   }

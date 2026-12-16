@@ -40,14 +40,30 @@ File pendukung tambahan:
 - `native/src/file_util.h`, `native/src/decoder_util.h`: buka file dan decoder miniaudio dengan path UTF-8 (wide path di Windows).
 - `native/tests/test_engine.cpp`: test C ABI end-to-end memakai backend null miniaudio.
 - `android/app/src/main/kotlin/com/montsyy/revoice/`: `RevoiceHost` (FlutterEngine yang di-cache dan MethodChannel `revoice/platform`), `MainActivity` (izin mikrofon dan notifikasi), `RecordingService` (foreground service mikrofon, wake lock, notifikasi dengan aksi), `RecordingActionReceiver` (aksi Jeda/Lanjut/Stop ke Dart), dan `RecorderWidget` (widget layar utama).
-- `lib/state/audio_export.dart`: format ekspor, perkiraan ukuran, dan konversi lewat `Isolate.run`.
+- `lib/state/audio_export.dart`: format ekspor, perkiraan ukuran, dan konversi, trim, info, peaks lewat `Isolate.run`.
+- `native/src/high_pass.cpp`: High-Pass Butterworth orde 4 (dua biquad) dengan cutoff yang di-smooth.
+- `native/src/noise_suppressor.cpp`: RNNoise (FetchContent, target `revoice_rnnoise`) di 48 kHz, frame 480 sampel, resampler internal untuk 44.1 kHz, kompensasi latensi 959 sampel untuk jalur dry.
+- `native/src/resampler.cpp`: resampler streaming windowed-sinc (Kaiser, 64 tap) untuk NS dan transkrip.
+- `native/src/audio_sinks.cpp`: antarmuka `AudioSink` untuk rekam dan ekspor ke WAV, FLAC, dan Ogg Opus.
+- `native/src/ogg_opus_decoder.cpp`: decoder kustom miniaudio untuk Ogg Opus (pemutar, info, peaks, trim, transkrip file).
+- `native/src/transcriber.cpp`: worker transkrip. Audio mono dari thread writer masuk ring 30 detik tanpa blokir, di-resample ke 16 kHz, dipotong di jeda hening pertama (>= 500 ms setelah >= 2,5 detik) atau di jendela 200 ms tersunyi pada 8..12 detik, chunk hening dilewati, teks sebelumnya menjadi prompt.
+- `native/src/whisper_recognizer.cpp`: implementasi `SpeechRecognizer` di atas whisper.cpp (FetchContent `REVOICE_WHISPER_TAG`), pemuatan model lewat path UTF-8, cek CPU (AVX2 di x86-64).
+- `native/tests/test_transcriber.cpp`: test pemotongan chunk dan siklus sesi dengan recognizer palsu.
+- `native/third_party/rnnoise_compat/os_support.h`: header kompatibilitas agar RNNoise terbangun di ARM.
+- `lib/state/transcript.dart`: model transkrip, SRT/teks, dan sidecar `<audio>.transcript.json`.
+- `lib/state/transcription_controller.dart`, `transcription_settings.dart`, `model_downloader.dart`: unduh model Whisper (file `.part`, cek magic ggml), muat model, sesi langsung dan file, simpan sidecar.
+- `lib/ui/transcript_ui.dart`, `lib/ui/trim_editor_page.dart`: kartu transkrip langsung, halaman transkrip (salin, ekspor .txt/.srt), editor pangkas.
 
 ### Urutan Signal Chain
-`Mic Input -> [ON/OFF] Gain -> [ON/OFF] Noise Gate -> [ON/OFF] Compressor -> WAV File Writer & Real-time Visualizer`
+`Mic Input -> [ON/OFF] High-Pass -> [ON/OFF] Gain -> [ON/OFF] Noise Suppression -> [ON/OFF] Noise Gate -> [ON/OFF] Compressor -> File Writer (WAV/FLAC/Opus) & Real-time Visualizer`
+
+Thread writer juga mengirim downmix mono ke `Transcriber` (non-blocking) bila transkrip langsung aktif dan model siap.
 
 | Efek | Parameter | Rentang | Default |
 |---|---|---|---|
+| High-Pass | Cutoff | 40..250 Hz | 100 Hz (OFF) |
 | Gain | Gain | -20 dB s/d +24 dB | 0 dB (ON) |
+| Noise Suppression | Kekuatan | 0..100% | 100% (OFF) |
 | Noise Gate | Threshold / Attack / Hold / Release | -80..0 dB / 1..100 ms / 10..500 ms / 10..1000 ms | -50 dB / 5 / 80 / 150 ms (OFF) |
 | Compressor | Threshold / Ratio / Attack / Release / Makeup | -60..0 dB / 1:1..20:1 / 1..100 ms / 10..1000 ms / 0..+24 dB | -18 dB / 3:1 / 10 / 120 ms / 0 dB (OFF) |
 
@@ -61,6 +77,7 @@ Aturan untuk semua kode yang berjalan di audio callback (`onData` di `audio_engi
 - **Komunikasi antar-thread hanya lewat atomic dan SPSC ring buffer.**
   - UI ke audio: `ParameterBank` (`std::atomic<float>`, memory order relaxed), di-clamp dan divalidasi di sisi penulis.
   - Audio ke disk: `record_ring` (4 detik), dikuras thread writer setiap 5 ms; frame yang tidak muat dihitung di `dropped_frames`, tidak pernah memblokir.
+  - Disk ke transkrip: thread writer mendorong mono ke ring `Transcriber` dengan `push` non-blocking; audio yang tidak muat dihitung di `dropped_ms`. Inferensi whisper berjalan di thread worker sendiri, tidak pernah di callback.
   - Audio ke UI: meter dipublikasikan lewat atomic, waveform lewat `waveform_ring` (100 titik per detik).
 - **Bypass tanpa klik.** Setiap ON/OFF efek memakai `BypassFader` (crossfade linear 10 ms); perubahan parameter gain dan makeup memakai `LinearSmoother` 20 ms. Saat bypass penuh, sinyal bit-exact passthrough.
 - **Denormal.** `ScopedNoDenormals` mengaktifkan FTZ/DAZ (SSE, AArch64 FPCR, ARMv7 FPSCR) selama pemrosesan blok.
@@ -102,5 +119,8 @@ Catatan:
 - Build Linux dan Windows memanggil `add_subdirectory(../native)` dari `linux/CMakeLists.txt` dan `windows/CMakeLists.txt` lalu menyalin library engine ke bundle.
 - Build Android memakai `externalNativeBuild` di `android/app/build.gradle.kts` (CMake 3.22.1, NDK sesuai `flutter.ndkVersion`, `ANDROID_STL=c++_static`).
 - miniaudio diambil lewat FetchContent (git, tag `0.11.26`). Untuk build offline, arahkan `-DFETCHCONTENT_SOURCE_DIR_MINIAUDIO=<path>` ke salinan lokal.
+- RNNoise (tarball rilis v0.2 dengan SHA256) dan whisper.cpp (git, `REVOICE_WHISPER_TAG`, default `v1.9.6`) juga diambil lewat FetchContent; override offline lewat `FETCHCONTENT_SOURCE_DIR_RNNOISE` dan `FETCHCONTENT_SOURCE_DIR_WHISPER`. Transkrip dapat dimatikan dengan `-DREVOICE_ENABLE_TRANSCRIPTION=OFF` (ABI tetap ada dan mengembalikan `RV_ERROR_UNSUPPORTED`).
+- whisper/ggml dibangun statis tanpa OpenMP dan `GGML_NATIVE=OFF`. Di x86-64 desktop varian AVX2/FMA/F16C diaktifkan dan dijaga cek CPU saat runtime; di Android memakai baseline ABI.
+- `flutter test` menjalankan transkrip FFI dengan model uji bila `REVOICE_WHISPER_TEST_MODEL` menunjuk `build/native/_deps/whisper-src/models/for-tests-ggml-tiny.bin`.
 - libogg, libopus, dan libFLAC juga diambil lewat FetchContent (`REVOICE_OGG_TAG`, `REVOICE_OPUS_TAG`, `REVOICE_FLAC_TAG`) dan dibangun statis dengan `EXCLUDE_FROM_ALL`; override offline lewat `FETCHCONTENT_SOURCE_DIR_OGG`, `_OPUS`, `_FLAC`.
 - Di Android, perekaman di latar belakang bergantung pada FlutterEngine yang di-cache (`RevoiceHost`): jangan hentikan `RecordingService` dari `onDestroy` Activity atau `onTaskRemoved`. Dart menangguhkan input mic setelah stop bila aplikasi tidak di latar depan.

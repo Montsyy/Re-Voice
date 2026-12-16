@@ -22,6 +22,7 @@ class WavWriter {
   bool open(const std::string& utf8_path, uint32_t sample_rate, uint16_t channels, WavSampleFormat format);
   bool write(const float* interleaved, std::size_t frames);
   bool updateHeader();
+  void setExactConversion(bool exact) { exact_ = exact; }
   bool close();
 
   bool isOpen() const { return file_ != nullptr; }
@@ -47,6 +48,7 @@ class WavWriter {
   uint64_t data_bytes_ = 0;
   bool limit_reached_ = false;
   bool io_error_ = false;
+  bool exact_ = false;
   uint32_t dither_state_ = 0x9E3779B9u;
   std::vector<uint8_t> scratch_;
   std::vector<char> file_buffer_;

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <string>
 #include <thread>
@@ -13,10 +14,12 @@
 
 #include "audio_export.h"
 #include "audio_player.h"
+#include "audio_sinks.h"
 #include "dsp_chain.h"
 #include "miniaudio.h"
 #include "spsc_ring_buffer.h"
-#include "wav_writer.h"
+#include "transcriber.h"
+#include "whisper_recognizer.h"
 
 namespace {
 
@@ -70,12 +73,23 @@ struct rv_engine {
   std::atomic<uint64_t> callback_count{0};
   std::atomic<int32_t> last_error{RV_OK};
 
-  revoice::WavWriter wav;
+  std::unique_ptr<revoice::AudioSink> sink;
   std::vector<float> writer_chunk;
   std::thread writer_thread;
   std::atomic<bool> writer_stop{false};
 
   std::unique_ptr<revoice::AudioPlayer> player;
+
+  revoice::Transcriber transcriber;
+  std::mutex transcribe_mutex;
+  std::thread model_loader;
+  std::thread file_feeder;
+  std::atomic<int32_t> model_state{RV_MODEL_NONE};
+  std::atomic<int32_t> model_error{RV_OK};
+  bool live_enabled = false;
+  std::string live_language = "auto";
+  std::atomic<bool> live_session{false};
+  std::vector<float> transcribe_mono;
 };
 
 namespace {
@@ -208,8 +222,30 @@ void drainUntilStopped(rv_engine& e) {
   }
 }
 
+void feedTranscriber(rv_engine& e, const float* interleaved, std::size_t frames) {
+  const uint32_t ch = e.channels;
+  std::size_t offset = 0;
+  while (offset < frames) {
+    const std::size_t n = std::min(frames - offset, e.transcribe_mono.size());
+    if (n == 0) {
+      return;
+    }
+    const float scale = 1.0f / static_cast<float>(ch);
+    for (std::size_t f = 0; f < n; ++f) {
+      float sum = 0.0f;
+      for (uint32_t c = 0; c < ch; ++c) {
+        sum += interleaved[(offset + f) * ch + c];
+      }
+      e.transcribe_mono[f] = sum * scale;
+    }
+    e.transcriber.push(e.transcribe_mono.data(), n);
+    offset += n;
+  }
+}
+
 void writerLoopImpl(rv_engine& e) {
   const uint32_t ch = e.channels;
+  const bool feed = e.live_session.load(std::memory_order_acquire);
   const uint64_t header_interval = e.sample_rate;
   uint64_t since_header = 0;
   bool failed = false;
@@ -219,18 +255,21 @@ void writerLoopImpl(rv_engine& e) {
     if (got > 0) {
       if (!failed) {
         const std::size_t frames = got / ch;
-        if (e.wav.write(e.writer_chunk.data(), frames)) {
+        if (feed) {
+          feedTranscriber(e, e.writer_chunk.data(), frames);
+        }
+        if (e.sink->write(e.writer_chunk.data(), frames)) {
           since_header += frames;
           if (since_header >= header_interval) {
             since_header = 0;
-            if (!e.wav.updateHeader()) {
+            if (!e.sink->checkpoint()) {
               failed = true;
               e.last_error.store(RV_ERROR_FILE_WRITE, std::memory_order_release);
             }
           }
         } else {
           failed = true;
-          e.last_error.store(e.wav.limitReached() ? RV_ERROR_FILE_LIMIT : RV_ERROR_FILE_WRITE,
+          e.last_error.store(e.sink->limitReached() ? RV_ERROR_FILE_LIMIT : RV_ERROR_FILE_WRITE,
                              std::memory_order_release);
         }
       }
@@ -259,7 +298,11 @@ int32_t stopRecordingInternal(rv_engine& e) {
   if (e.writer_thread.joinable()) {
     e.writer_thread.join();
   }
-  const bool closed = e.wav.close();
+  if (e.live_session.exchange(false, std::memory_order_acq_rel)) {
+    e.transcriber.finish();
+  }
+  const bool closed = e.sink ? e.sink->close() : true;
+  e.sink.reset();
   e.writer_stop.store(false, std::memory_order_relaxed);
   e.recording_paused.store(false, std::memory_order_relaxed);
   e.state.store(e.device_ready ? RV_STATE_MONITORING : RV_STATE_IDLE, std::memory_order_release);
@@ -289,6 +332,13 @@ rv_engine::~rv_engine() {
     player.reset();
     stopEngineInternal(*this);
   } catch (...) {
+  }
+  transcriber.cancel();
+  if (file_feeder.joinable()) {
+    file_feeder.join();
+  }
+  if (model_loader.joinable()) {
+    model_loader.join();
   }
   if (context_ready) {
     ma_context_uninit(&context);
@@ -472,7 +522,7 @@ int32_t rv_engine_stop(rv_engine* engine) {
   }
 }
 
-int32_t rv_engine_start_recording(rv_engine* engine, const char* path_utf8, int32_t sample_format) {
+int32_t rv_engine_start_recording(rv_engine* engine, const char* path_utf8, int32_t format, int32_t option) {
   if (engine == nullptr || path_utf8 == nullptr || path_utf8[0] == '\0') {
     return RV_ERROR_INVALID_ARGUMENT;
   }
@@ -483,26 +533,23 @@ int32_t rv_engine_start_recording(rv_engine* engine, const char* path_utf8, int3
   if (!e.device_running.load(std::memory_order_acquire)) {
     return RV_ERROR_DEVICE;
   }
-  revoice::WavSampleFormat format = revoice::WavSampleFormat::kInt16;
-  switch (sample_format) {
-    case RV_SAMPLE_FORMAT_S16:
-      format = revoice::WavSampleFormat::kInt16;
-      break;
-    case RV_SAMPLE_FORMAT_S24:
-      format = revoice::WavSampleFormat::kInt24;
-      break;
-    case RV_SAMPLE_FORMAT_F32:
-      format = revoice::WavSampleFormat::kFloat32;
-      break;
-    default:
-      return RV_ERROR_INVALID_ARGUMENT;
+  revoice::SinkSpec spec;
+  spec.format = format;
+  spec.option = option;
+  spec.sample_rate = e.sample_rate;
+  spec.channels = e.channels;
+  spec.dither = true;
+  if (revoice::validateSinkSpec(spec) != RV_OK) {
+    return RV_ERROR_INVALID_ARGUMENT;
   }
   try {
     const std::size_t chunk_frames =
         std::max<std::size_t>(256u, static_cast<std::size_t>(e.sample_rate) * kWriterChunkMs / 1000u);
     e.writer_chunk.assign(chunk_frames * e.channels, 0.0f);
-    if (!e.wav.open(std::string(path_utf8), e.sample_rate, static_cast<uint16_t>(e.channels), format)) {
-      return RV_ERROR_FILE_OPEN;
+    int32_t error = RV_OK;
+    e.sink = revoice::openAudioSink(std::string(path_utf8), spec, error);
+    if (!e.sink) {
+      return error == RV_OK ? RV_ERROR_FILE_OPEN : error;
     }
     e.record_ring.discard(e.record_ring.availableToRead());
     e.recorded_frames.store(0, std::memory_order_relaxed);
@@ -510,15 +557,37 @@ int32_t rv_engine_start_recording(rv_engine* engine, const char* path_utf8, int3
     e.last_error.store(RV_OK, std::memory_order_relaxed);
     e.writer_stop.store(false, std::memory_order_relaxed);
     e.recording_paused.store(false, std::memory_order_relaxed);
+    e.live_session.store(false, std::memory_order_relaxed);
+    {
+      std::lock_guard<std::mutex> lock(e.transcribe_mutex);
+      if (e.live_enabled && e.model_state.load(std::memory_order_acquire) == RV_MODEL_READY && !e.transcriber.active()) {
+        e.transcribe_mono.assign(chunk_frames, 0.0f);
+        if (e.transcriber.begin(e.sample_rate, e.live_language)) {
+          e.live_session.store(true, std::memory_order_release);
+        }
+      }
+    }
     e.writer_thread = std::thread(writerLoop, &e);
     e.recording_active.store(true, std::memory_order_release);
     e.state.store(RV_STATE_RECORDING, std::memory_order_release);
     return RV_OK;
   } catch (const std::bad_alloc&) {
-    e.wav.close();
+    if (e.live_session.exchange(false)) {
+      e.transcriber.cancel();
+    }
+    if (e.sink) {
+      e.sink->close();
+      e.sink.reset();
+    }
     return RV_ERROR_OUT_OF_MEMORY;
   } catch (...) {
-    e.wav.close();
+    if (e.live_session.exchange(false)) {
+      e.transcriber.cancel();
+    }
+    if (e.sink) {
+      e.sink->close();
+      e.sink.reset();
+    }
     return RV_ERROR_UNKNOWN;
   }
 }
@@ -722,6 +791,57 @@ int32_t rv_engine_process_offline(rv_engine* engine, float* interleaved, uint32_
   }
 }
 
+int32_t rv_trim_audio(const char* source_utf8, const char* target_utf8, uint64_t start_frame, uint64_t end_frame,
+                      int32_t format, int32_t option) {
+  if (source_utf8 == nullptr || target_utf8 == nullptr) {
+    return RV_ERROR_INVALID_ARGUMENT;
+  }
+  try {
+    return revoice::trimAudio(std::string(source_utf8), std::string(target_utf8), start_frame, end_frame, format,
+                              option);
+  } catch (const std::bad_alloc&) {
+    return RV_ERROR_OUT_OF_MEMORY;
+  } catch (...) {
+    return RV_ERROR_UNKNOWN;
+  }
+}
+
+int32_t rv_audio_get_info(const char* path_utf8, rv_audio_info* out_info) {
+  if (path_utf8 == nullptr || out_info == nullptr) {
+    return RV_ERROR_INVALID_ARGUMENT;
+  }
+  try {
+    revoice::AudioFileInfo info;
+    const int32_t result = revoice::readAudioInfo(std::string(path_utf8), info);
+    if (result != RV_OK) {
+      return result;
+    }
+    out_info->sample_rate = info.sample_rate;
+    out_info->channels = info.channels;
+    out_info->length_frames = info.length_frames;
+    out_info->container = info.container;
+    out_info->reserved = 0;
+    return RV_OK;
+  } catch (const std::bad_alloc&) {
+    return RV_ERROR_OUT_OF_MEMORY;
+  } catch (...) {
+    return RV_ERROR_UNKNOWN;
+  }
+}
+
+int32_t rv_audio_get_peaks(const char* path_utf8, int32_t buckets, float* out_min, float* out_max) {
+  if (path_utf8 == nullptr) {
+    return RV_ERROR_INVALID_ARGUMENT;
+  }
+  try {
+    return revoice::computeAudioPeaks(std::string(path_utf8), buckets, out_min, out_max);
+  } catch (const std::bad_alloc&) {
+    return RV_ERROR_OUT_OF_MEMORY;
+  } catch (...) {
+    return RV_ERROR_UNKNOWN;
+  }
+}
+
 int32_t rv_export_audio(const char* source_utf8, const char* target_utf8, int32_t format, int32_t option) {
   if (source_utf8 == nullptr || target_utf8 == nullptr) {
     return RV_ERROR_INVALID_ARGUMENT;
@@ -733,6 +853,213 @@ int32_t rv_export_audio(const char* source_utf8, const char* target_utf8, int32_
   } catch (...) {
     return RV_ERROR_UNKNOWN;
   }
+}
+
+int32_t rv_transcriber_available(void) {
+  return revoice::transcriptionCompiled() && revoice::transcriptionCpuSupported() ? 1 : 0;
+}
+
+int32_t rv_engine_transcriber_load_model(rv_engine* engine, const char* model_path_utf8, int32_t threads) {
+  if (engine == nullptr || model_path_utf8 == nullptr || model_path_utf8[0] == '\0') {
+    return RV_ERROR_INVALID_ARGUMENT;
+  }
+  if (!revoice::transcriptionCompiled() || !revoice::transcriptionCpuSupported()) {
+    return RV_ERROR_UNSUPPORTED;
+  }
+  rv_engine& e = *engine;
+  try {
+    std::lock_guard<std::mutex> lock(e.transcribe_mutex);
+    if (e.model_state.load(std::memory_order_acquire) == RV_MODEL_LOADING || e.transcriber.active() ||
+        e.live_session.load(std::memory_order_acquire)) {
+      return RV_ERROR_INVALID_STATE;
+    }
+    if (e.model_loader.joinable()) {
+      e.model_loader.join();
+    }
+    if (!e.transcriber.setRecognizer(nullptr)) {
+      return RV_ERROR_INVALID_STATE;
+    }
+    e.model_error.store(RV_OK, std::memory_order_relaxed);
+    e.model_state.store(RV_MODEL_LOADING, std::memory_order_release);
+    std::string path(model_path_utf8);
+    e.model_loader = std::thread([&e, path, threads] {
+      int32_t error = RV_OK;
+      std::shared_ptr<revoice::SpeechRecognizer> recognizer;
+      try {
+        recognizer = revoice::loadWhisperRecognizer(path, threads, error);
+      } catch (const std::bad_alloc&) {
+        error = RV_ERROR_OUT_OF_MEMORY;
+      } catch (...) {
+        error = RV_ERROR_UNKNOWN;
+      }
+      if (recognizer && e.transcriber.setRecognizer(recognizer)) {
+        e.model_error.store(RV_OK, std::memory_order_relaxed);
+        e.model_state.store(RV_MODEL_READY, std::memory_order_release);
+      } else {
+        e.model_error.store(error == RV_OK ? RV_ERROR_INVALID_STATE : error, std::memory_order_relaxed);
+        e.model_state.store(RV_MODEL_FAILED, std::memory_order_release);
+      }
+    });
+    return RV_OK;
+  } catch (const std::bad_alloc&) {
+    e.model_state.store(RV_MODEL_FAILED, std::memory_order_release);
+    return RV_ERROR_OUT_OF_MEMORY;
+  } catch (...) {
+    e.model_state.store(RV_MODEL_FAILED, std::memory_order_release);
+    return RV_ERROR_UNKNOWN;
+  }
+}
+
+int32_t rv_engine_transcriber_unload_model(rv_engine* engine) {
+  if (engine == nullptr) {
+    return RV_ERROR_INVALID_ARGUMENT;
+  }
+  rv_engine& e = *engine;
+  try {
+    std::lock_guard<std::mutex> lock(e.transcribe_mutex);
+    if (e.model_state.load(std::memory_order_acquire) == RV_MODEL_LOADING || e.transcriber.active() ||
+        e.live_session.load(std::memory_order_acquire)) {
+      return RV_ERROR_INVALID_STATE;
+    }
+    if (e.model_loader.joinable()) {
+      e.model_loader.join();
+    }
+    if (!e.transcriber.setRecognizer(nullptr)) {
+      return RV_ERROR_INVALID_STATE;
+    }
+    e.model_error.store(RV_OK, std::memory_order_relaxed);
+    e.model_state.store(RV_MODEL_NONE, std::memory_order_release);
+    return RV_OK;
+  } catch (...) {
+    return RV_ERROR_UNKNOWN;
+  }
+}
+
+int32_t rv_engine_transcriber_set_live(rv_engine* engine, int32_t enabled, const char* language) {
+  if (engine == nullptr) {
+    return RV_ERROR_INVALID_ARGUMENT;
+  }
+  try {
+    const std::string lang = language == nullptr || language[0] == '\0' ? std::string("auto") : std::string(language);
+    if (!revoice::transcriptionLanguageSupported(lang)) {
+      return RV_ERROR_INVALID_ARGUMENT;
+    }
+    std::lock_guard<std::mutex> lock(engine->transcribe_mutex);
+    engine->live_enabled = enabled != 0;
+    engine->live_language = lang;
+    return RV_OK;
+  } catch (...) {
+    return RV_ERROR_UNKNOWN;
+  }
+}
+
+int32_t rv_engine_transcriber_get_status(rv_engine* engine, rv_transcriber_status* out_status) {
+  if (engine == nullptr || out_status == nullptr) {
+    return RV_ERROR_INVALID_ARGUMENT;
+  }
+  try {
+    const revoice::TranscriberStatus s = engine->transcriber.status();
+    rv_transcriber_status out{};
+    out.model_state = engine->model_state.load(std::memory_order_acquire);
+    out.model_error = engine->model_error.load(std::memory_order_acquire);
+    out.session_active = s.session_active ? 1 : 0;
+    out.input_open = s.input_open ? 1 : 0;
+    out.live = engine->live_session.load(std::memory_order_acquire) ? 1 : 0;
+    out.segment_count = s.segment_count;
+    out.last_error = s.last_error;
+    out.pending_ms = s.pending_ms;
+    out.processed_ms = s.processed_ms;
+    out.dropped_ms = s.dropped_ms;
+    out.realtime_factor = s.realtime_factor;
+    *out_status = out;
+    return RV_OK;
+  } catch (...) {
+    return RV_ERROR_UNKNOWN;
+  }
+}
+
+int32_t rv_engine_transcriber_get_segment(rv_engine* engine, int32_t index, rv_transcript_segment* out_segment,
+                                          char* text_buffer, int32_t buffer_size) {
+  if (engine == nullptr || out_segment == nullptr || buffer_size < 0 || (buffer_size > 0 && text_buffer == nullptr)) {
+    return RV_ERROR_INVALID_ARGUMENT;
+  }
+  try {
+    revoice::TranscriptSegment segment;
+    if (!engine->transcriber.segment(index, segment)) {
+      return RV_ERROR_INVALID_ARGUMENT;
+    }
+    out_segment->start_ms = segment.start_ms;
+    out_segment->end_ms = segment.end_ms;
+    out_segment->text_length = static_cast<int32_t>(std::min<std::size_t>(segment.text.size(), INT32_MAX));
+    out_segment->reserved = 0;
+    if (buffer_size > 0) {
+      copyUtf8(segment.text, text_buffer, buffer_size);
+    }
+    return RV_OK;
+  } catch (...) {
+    return RV_ERROR_UNKNOWN;
+  }
+}
+
+int32_t rv_engine_transcribe_file(rv_engine* engine, const char* path_utf8, const char* language) {
+  if (engine == nullptr || path_utf8 == nullptr || path_utf8[0] == '\0') {
+    return RV_ERROR_INVALID_ARGUMENT;
+  }
+  rv_engine& e = *engine;
+  try {
+    const std::string lang = language == nullptr || language[0] == '\0' ? std::string("auto") : std::string(language);
+    if (!revoice::transcriptionLanguageSupported(lang)) {
+      return RV_ERROR_INVALID_ARGUMENT;
+    }
+    std::lock_guard<std::mutex> lock(e.transcribe_mutex);
+    if (e.model_state.load(std::memory_order_acquire) != RV_MODEL_READY || e.transcriber.active() ||
+        e.live_session.load(std::memory_order_acquire)) {
+      return RV_ERROR_INVALID_STATE;
+    }
+    const std::string path(path_utf8);
+    revoice::AudioFileInfo info;
+    const int32_t status = revoice::readAudioInfo(path, info);
+    if (status != RV_OK) {
+      return status;
+    }
+    if (e.file_feeder.joinable()) {
+      e.file_feeder.join();
+    }
+    if (!e.transcriber.begin(info.sample_rate, lang)) {
+      return RV_ERROR_INVALID_STATE;
+    }
+    e.file_feeder = std::thread([&e, path] {
+      int32_t result = RV_OK;
+      try {
+        result = revoice::streamAudioMono(path, [&e](const float* data, std::size_t count) {
+          return e.transcriber.pushWait(data, count);
+        });
+      } catch (const std::bad_alloc&) {
+        result = RV_ERROR_OUT_OF_MEMORY;
+      } catch (...) {
+        result = RV_ERROR_UNKNOWN;
+      }
+      if (result != RV_OK && !e.transcriber.cancelled()) {
+        e.transcriber.setLastError(result);
+      }
+      e.transcriber.finish();
+    });
+    return RV_OK;
+  } catch (const std::bad_alloc&) {
+    e.transcriber.cancel();
+    return RV_ERROR_OUT_OF_MEMORY;
+  } catch (...) {
+    e.transcriber.cancel();
+    return RV_ERROR_UNKNOWN;
+  }
+}
+
+int32_t rv_engine_transcriber_cancel(rv_engine* engine) {
+  if (engine == nullptr) {
+    return RV_ERROR_INVALID_ARGUMENT;
+  }
+  engine->transcriber.cancel();
+  return RV_OK;
 }
 
 }

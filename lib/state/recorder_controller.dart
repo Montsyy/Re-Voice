@@ -280,12 +280,16 @@ class RecorderController extends ChangeNotifier {
       }
       final String path;
       try {
-        path = await _repository.newRecordingPath(_now());
+        path = await _repository.newRecordingPath(_now(), extension: _recordingSettings.fileExtension);
       } on Object catch (error) {
         _emit(RecorderEventKind.error, 'Folder rekaman tidak dapat disiapkan: $error');
         return false;
       }
-      final result = _engine.startRecording(path, format: _recordingSettings.sampleFormat);
+      final result = _engine.startRecording(
+        path,
+        format: _recordingSettings.format,
+        option: _recordingSettings.engineOption,
+      );
       if (result != EngineResult.ok) {
         _engineState = _engine.snapshot().state;
         _emit(RecorderEventKind.error, describeEngineError(result));

@@ -6,6 +6,9 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../ffi/audio_bindings.dart';
+import 'transcript.dart';
+
 class WavInfo {
   const WavInfo({
     required this.formatTag,
@@ -104,29 +107,225 @@ Future<WavInfo?> readWavInfo(File file) async {
   }
 }
 
+class AudioInfo {
+  const AudioInfo({
+    required this.container,
+    required this.sampleRate,
+    required this.channels,
+    required this.frames,
+    this.bitsPerSample = 0,
+    this.formatTag = 0,
+    this.inputSampleRate,
+  });
+
+  factory AudioInfo.fromWav(WavInfo wav) => AudioInfo(
+        container: AudioContainer.wav,
+        sampleRate: wav.sampleRate,
+        channels: wav.channels,
+        frames: wav.frames,
+        bitsPerSample: wav.bitsPerSample,
+        formatTag: wav.formatTag,
+      );
+
+  final AudioContainer container;
+  final int sampleRate;
+  final int channels;
+  final int? frames;
+  final int bitsPerSample;
+  final int formatTag;
+  final int? inputSampleRate;
+
+  int get displaySampleRate => inputSampleRate ?? sampleRate;
+
+  Duration? get duration {
+    final count = frames;
+    if (count == null || sampleRate <= 0) {
+      return null;
+    }
+    return Duration(microseconds: count * Duration.microsecondsPerSecond ~/ sampleRate);
+  }
+
+  AudioFormat? get format => switch (container) {
+        AudioContainer.wav => switch ((formatTag, bitsPerSample)) {
+            (1, 16) => AudioFormat.wav16,
+            (1, 24) => AudioFormat.wav24,
+            (3, 32) => AudioFormat.wavFloat,
+            _ => null,
+          },
+        AudioContainer.flac => AudioFormat.flac,
+        AudioContainer.opus => AudioFormat.opus,
+        AudioContainer.other => null,
+      };
+
+  String get formatLabel => switch (container) {
+        AudioContainer.wav => format?.label ?? 'WAV',
+        AudioContainer.flac => bitsPerSample > 0 ? 'FLAC $bitsPerSample-bit' : 'FLAC',
+        AudioContainer.opus => 'Opus',
+        AudioContainer.other => 'Audio',
+      };
+}
+
+Future<AudioInfo?> readFlacInfo(File file) async {
+  RandomAccessFile? handle;
+  try {
+    handle = await file.open();
+    final head = await handle.read(42);
+    if (head.length < 42 || String.fromCharCodes(head, 0, 4) != 'fLaC' || (head[4] & 0x7F) != 0) {
+      return null;
+    }
+    final info = head.sublist(8, 42);
+    final sampleRate = (info[10] << 12) | (info[11] << 4) | (info[12] >> 4);
+    final channels = ((info[12] >> 1) & 0x07) + 1;
+    final bits = (((info[12] & 0x01) << 4) | (info[13] >> 4)) + 1;
+    final total = ((info[13] & 0x0F) * 0x100000000) + ((info[14] << 24) | (info[15] << 16) | (info[16] << 8) | info[17]);
+    if (sampleRate == 0) {
+      return null;
+    }
+    return AudioInfo(
+      container: AudioContainer.flac,
+      sampleRate: sampleRate,
+      channels: channels,
+      frames: total > 0 ? total : null,
+      bitsPerSample: bits,
+    );
+  } on FileSystemException {
+    return null;
+  } finally {
+    await handle?.close();
+  }
+}
+
+Future<AudioInfo?> readOpusInfo(File file) async {
+  RandomAccessFile? handle;
+  try {
+    handle = await file.open();
+    final length = await handle.length();
+    final head = await handle.read(math.min(length, 4096));
+    if (head.length < 47 || String.fromCharCodes(head, 0, 4) != 'OggS') {
+      return null;
+    }
+    final headIndex = _indexOf(head, 'OpusHead'.codeUnits, 0);
+    if (headIndex < 0 || headIndex + 19 > head.length) {
+      return null;
+    }
+    final view = ByteData.sublistView(head);
+    final channels = head[headIndex + 9];
+    final preSkip = view.getUint16(headIndex + 10, Endian.little);
+    final inputRate = view.getUint32(headIndex + 12, Endian.little);
+    final serial = view.getUint32(14, Endian.little);
+    final tailSize = math.min(length, 65536);
+    await handle.setPosition(length - tailSize);
+    final tail = await handle.read(tailSize);
+    final tailView = ByteData.sublistView(tail);
+    int? granule;
+    var index = _lastIndexOf(tail, 'OggS'.codeUnits, tail.length - 27);
+    while (index >= 0) {
+      if (index + 27 <= tail.length && tailView.getUint32(index + 14, Endian.little) == serial) {
+        final value = tailView.getInt64(index + 6, Endian.little);
+        if (value >= 0) {
+          granule = value;
+          break;
+        }
+      }
+      index = _lastIndexOf(tail, 'OggS'.codeUnits, index - 1);
+    }
+    final frames = granule == null ? null : math.max(0, granule - preSkip);
+    return AudioInfo(
+      container: AudioContainer.opus,
+      sampleRate: 48000,
+      channels: channels == 0 ? 1 : channels,
+      frames: frames,
+      inputSampleRate: inputRate > 0 ? inputRate : null,
+    );
+  } on FileSystemException {
+    return null;
+  } finally {
+    await handle?.close();
+  }
+}
+
+int _indexOf(List<int> data, List<int> pattern, int from) {
+  for (var i = math.max(0, from); i + pattern.length <= data.length; i++) {
+    var match = true;
+    for (var j = 0; j < pattern.length; j++) {
+      if (data[i + j] != pattern[j]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+int _lastIndexOf(List<int> data, List<int> pattern, int from) {
+  for (var i = math.min(from, data.length - pattern.length); i >= 0; i--) {
+    var match = true;
+    for (var j = 0; j < pattern.length; j++) {
+      if (data[i + j] != pattern[j]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+AudioContainer containerForPath(String path) => switch (p.extension(path).toLowerCase()) {
+      '.wav' => AudioContainer.wav,
+      '.flac' => AudioContainer.flac,
+      '.opus' || '.ogg' => AudioContainer.opus,
+      _ => AudioContainer.other,
+    };
+
+Future<AudioInfo?> readAudioInfo(File file) async {
+  switch (containerForPath(file.path)) {
+    case AudioContainer.wav:
+      final wav = await readWavInfo(file);
+      return wav == null ? null : AudioInfo.fromWav(wav);
+    case AudioContainer.flac:
+      return readFlacInfo(file);
+    case AudioContainer.opus:
+      return readOpusInfo(file);
+    case AudioContainer.other:
+      return null;
+  }
+}
+
 class RecordingInfo {
-  const RecordingInfo({required this.path, required this.sizeBytes, required this.modified, this.wav});
+  const RecordingInfo({required this.path, required this.sizeBytes, required this.modified, this.audio, this.hasTranscript = false});
 
   final String path;
   final int sizeBytes;
   final DateTime modified;
-  final WavInfo? wav;
+  final AudioInfo? audio;
+  final bool hasTranscript;
 
   String get fileName => p.basename(path);
 
   String get name => p.basenameWithoutExtension(path);
 
-  Duration? get duration => wav?.duration;
+  String get extension => p.extension(path).toLowerCase();
+
+  Duration? get duration => audio?.duration;
+
+  AudioFormat? get format => audio?.format;
 
   @override
   bool operator ==(Object other) =>
       other is RecordingInfo &&
       other.path == path &&
       other.sizeBytes == sizeBytes &&
-      other.modified == modified;
+      other.modified == modified &&
+      other.hasTranscript == hasTranscript;
 
   @override
-  int get hashCode => Object.hash(path, sizeBytes, modified);
+  int get hashCode => Object.hash(path, sizeBytes, modified, hasTranscript);
 }
 
 class RecordingNameException implements Exception {
@@ -168,7 +367,7 @@ class RecordingsRepository {
   factory RecordingsRepository.forPlatform() => RecordingsRepository(resolveDirectory: resolveRecordingsDirectory);
 
   static const int maxNameLength = 100;
-  static const String extension = '.wav';
+  static const List<String> audioExtensions = ['.wav', '.flac', '.opus'];
   static final RegExp _invalidCharacters = RegExp(r'[<>:"/\\|?*\x00-\x1F]');
   static final RegExp _reservedNames = RegExp(r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])$', caseSensitive: false);
 
@@ -193,7 +392,7 @@ class RecordingsRepository {
     final dir = await directory();
     final items = <RecordingInfo>[];
     await for (final entity in dir.list(followLinks: false)) {
-      if (entity is! File || p.extension(entity.path).toLowerCase() != extension) {
+      if (entity is! File || !audioExtensions.contains(p.extension(entity.path).toLowerCase())) {
         continue;
       }
       final info = await load(entity.path);
@@ -215,7 +414,13 @@ class RecordingsRepository {
       if (stat.type != FileSystemEntityType.file) {
         return null;
       }
-      return RecordingInfo(path: path, sizeBytes: stat.size, modified: stat.modified, wav: await readWavInfo(file));
+      return RecordingInfo(
+        path: path,
+        sizeBytes: stat.size,
+        modified: stat.modified,
+        audio: await readAudioInfo(file),
+        hasTranscript: await File(TranscriptStore.sidecarPath(path)).exists(),
+      );
     } on FileSystemException {
       return null;
     }
@@ -227,13 +432,17 @@ class RecordingsRepository {
         '${two(time.hour)}-${two(time.minute)}-${two(time.second)}';
   }
 
-  Future<String> newRecordingPath(DateTime time) async {
+  Future<String> newRecordingPath(DateTime time, {String extension = '.wav'}) async {
     final dir = await directory();
     final base = baseNameFor(time);
-    var candidate = p.join(dir.path, '$base$extension');
+    return uniquePath(dir.path, base, extension);
+  }
+
+  static Future<String> uniquePath(String directory, String base, String extension) async {
+    var candidate = p.join(directory, '$base$extension');
     var suffix = 2;
     while (await File(candidate).exists()) {
-      candidate = p.join(dir.path, '${base}_$suffix$extension');
+      candidate = p.join(directory, '${base}_$suffix$extension');
       suffix++;
     }
     return candidate;
@@ -241,8 +450,12 @@ class RecordingsRepository {
 
   static String normalizeName(String input) {
     var name = input.trim();
-    if (name.toLowerCase().endsWith(extension)) {
-      name = name.substring(0, name.length - extension.length).trimRight();
+    final lower = name.toLowerCase();
+    for (final extension in audioExtensions) {
+      if (lower.endsWith(extension)) {
+        name = name.substring(0, name.length - extension.length).trimRight();
+        break;
+      }
     }
     return name;
   }
@@ -276,7 +489,7 @@ class RecordingsRepository {
       throw RecordingNameException(error);
     }
     final name = normalizeName(newName);
-    final target = p.join(p.dirname(item.path), '$name$extension');
+    final target = p.join(p.dirname(item.path), '$name${p.extension(item.path)}');
     if (target == item.path) {
       return item;
     }
@@ -289,24 +502,20 @@ class RecordingsRepository {
     } on FileSystemException catch (error) {
       throw RecordingNameException('Gagal mengganti nama: ${error.osError?.message ?? error.message}');
     }
+    await TranscriptStore.move(item.path, target);
     notifyChanged();
     return await load(target) ??
-        RecordingInfo(path: target, sizeBytes: item.sizeBytes, modified: item.modified, wav: item.wav);
+        RecordingInfo(path: target, sizeBytes: item.sizeBytes, modified: item.modified, audio: item.audio);
   }
 
-  Future<void> delete(RecordingInfo item) async {
-    final file = File(item.path);
-    if (await file.exists()) {
-      await file.delete();
-    }
-    notifyChanged();
-  }
+  Future<void> delete(RecordingInfo item) => deletePath(item.path);
 
   Future<void> deletePath(String path) async {
     final file = File(path);
     if (await file.exists()) {
       await file.delete();
     }
+    await TranscriptStore.delete(path);
     notifyChanged();
   }
 

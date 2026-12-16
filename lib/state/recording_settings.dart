@@ -1,39 +1,42 @@
 import '../ffi/audio_bindings.dart';
 
-extension SampleFormatLabel on SampleFormat {
-  String get label => switch (this) {
-        SampleFormat.pcm16 => 'WAV 16-bit PCM',
-        SampleFormat.pcm24 => 'WAV 24-bit PCM',
-        SampleFormat.float32 => 'WAV 32-bit float',
-      };
-
+extension RecordingFormatLabel on AudioFormat {
   String get shortLabel => switch (this) {
-        SampleFormat.pcm16 => '16-bit',
-        SampleFormat.pcm24 => '24-bit',
-        SampleFormat.float32 => '32-bit float',
+        AudioFormat.wav16 => 'WAV 16',
+        AudioFormat.wav24 => 'WAV 24',
+        AudioFormat.wavFloat => 'WAV float',
+        AudioFormat.flac => 'FLAC',
+        AudioFormat.opus => 'Opus',
       };
 
-  String get description => switch (this) {
-        SampleFormat.pcm16 => 'Ukuran terkecil, kualitas CD, dengan dithering TPDF.',
-        SampleFormat.pcm24 => 'Headroom lebih lega untuk diedit ulang, file 1,5 kali lebih besar.',
-        SampleFormat.float32 => 'Tanpa clipping digital di file, file 2 kali lebih besar.',
+  String get recordingDescription => switch (this) {
+        AudioFormat.wav16 => 'Tanpa kompresi, kualitas CD, dengan dithering TPDF.',
+        AudioFormat.wav24 => 'Tanpa kompresi, headroom lebih lega untuk diedit ulang.',
+        AudioFormat.wavFloat => 'Tanpa kompresi dan tanpa clipping digital di file. Paling besar.',
+        AudioFormat.flac => 'Lossless 16-bit, kualitas sama dengan WAV 16 dengan ukuran sekitar setengahnya.',
+        AudioFormat.opus => 'Terkompresi untuk suara. File jauh lebih kecil, kualitas tetap jernih.',
       };
+
+  bool get spaceSaving => this == AudioFormat.opus || this == AudioFormat.flac;
 }
 
 class RecordingSettings {
   const RecordingSettings({
     this.sampleRate = 48000,
     this.channels = 1,
-    this.sampleFormat = SampleFormat.pcm16,
+    this.format = AudioFormat.wav16,
+    this.opusBitrateKbps = 32,
     this.deviceName,
   });
 
   static const List<int> supportedSampleRates = [44100, 48000];
   static const List<int> supportedChannels = [1, 2];
+  static const List<int> opusBitrates = [16, 24, 32, 48, 64, 96];
 
   final int sampleRate;
   final int channels;
-  final SampleFormat sampleFormat;
+  final AudioFormat format;
+  final int opusBitrateKbps;
   final String? deviceName;
 
   static RecordingSettings? fromJson(Object? json) {
@@ -42,37 +45,78 @@ class RecordingSettings {
     }
     final rate = json['sampleRate'];
     final channels = json['channels'];
-    final format = json['sampleFormat'];
     final device = json['deviceName'];
+    final bitrate = json['opusBitrateKbps'];
     return RecordingSettings(
       sampleRate: rate is int && supportedSampleRates.contains(rate) ? rate : 48000,
       channels: channels is int && supportedChannels.contains(channels) ? channels : 1,
-      sampleFormat: SampleFormat.values.firstWhere((value) => value.name == format, orElse: () => SampleFormat.pcm16),
+      format: _formatFromJson(json['format'], json['sampleFormat']),
+      opusBitrateKbps: bitrate is int && opusBitrates.contains(bitrate) ? bitrate : 32,
       deviceName: device is String && device.isNotEmpty ? device : null,
     );
   }
 
-  RecordingSettings copyWith({int? sampleRate, int? channels, SampleFormat? sampleFormat}) => RecordingSettings(
+  static AudioFormat _formatFromJson(Object? format, Object? legacy) {
+    for (final value in AudioFormat.values) {
+      if (value.name == format) {
+        return value;
+      }
+    }
+    return switch (legacy) {
+      'pcm24' => AudioFormat.wav24,
+      'float32' => AudioFormat.wavFloat,
+      _ => AudioFormat.wav16,
+    };
+  }
+
+  RecordingSettings copyWith({int? sampleRate, int? channels, AudioFormat? format, int? opusBitrateKbps}) =>
+      RecordingSettings(
         sampleRate: sampleRate ?? this.sampleRate,
         channels: channels ?? this.channels,
-        sampleFormat: sampleFormat ?? this.sampleFormat,
+        format: format ?? this.format,
+        opusBitrateKbps: opusBitrateKbps ?? this.opusBitrateKbps,
         deviceName: deviceName,
       );
 
-  RecordingSettings withDevice(String? name) =>
-      RecordingSettings(sampleRate: sampleRate, channels: channels, sampleFormat: sampleFormat, deviceName: name);
+  RecordingSettings withDevice(String? name) => RecordingSettings(
+        sampleRate: sampleRate,
+        channels: channels,
+        format: format,
+        opusBitrateKbps: opusBitrateKbps,
+        deviceName: name,
+      );
 
   bool sameInputAs(RecordingSettings other) =>
       other.sampleRate == sampleRate && other.channels == channels && other.deviceName == deviceName;
 
+  int get engineOption => switch (format) {
+        AudioFormat.flac => 16,
+        AudioFormat.opus => opusBitrateKbps,
+        _ => 0,
+      };
+
+  String get fileExtension => '.${format.extension}';
+
+  int bytesPerMinute() {
+    final samplesPerMinute = sampleRate * channels * 60;
+    return switch (format) {
+      AudioFormat.wav16 => samplesPerMinute * 2,
+      AudioFormat.wav24 => samplesPerMinute * 3,
+      AudioFormat.wavFloat => samplesPerMinute * 4,
+      AudioFormat.flac => (samplesPerMinute * 2 * 0.5).round(),
+      AudioFormat.opus => opusBitrateKbps * 1000 * 60 ~/ 8,
+    };
+  }
+
   Map<String, Object?> toJson() => {
         'sampleRate': sampleRate,
         'channels': channels,
-        'sampleFormat': sampleFormat.name,
+        'format': format.name,
+        'opusBitrateKbps': opusBitrateKbps,
         'deviceName': deviceName,
       };
 
-  String get formatLabel => sampleFormat.label;
+  String get formatLabel => format == AudioFormat.opus ? 'Opus $opusBitrateKbps kbps' : format.label;
 
   String get channelLabel => channels == 1 ? 'Mono' : 'Stereo';
 
@@ -81,9 +125,10 @@ class RecordingSettings {
       other is RecordingSettings &&
       other.sampleRate == sampleRate &&
       other.channels == channels &&
-      other.sampleFormat == sampleFormat &&
+      other.format == format &&
+      other.opusBitrateKbps == opusBitrateKbps &&
       other.deviceName == deviceName;
 
   @override
-  int get hashCode => Object.hash(sampleRate, channels, sampleFormat, deviceName);
+  int get hashCode => Object.hash(sampleRate, channels, format, opusBitrateKbps, deviceName);
 }

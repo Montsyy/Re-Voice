@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:revoice/ffi/audio_bindings.dart';
 import 'package:revoice/state/recordings_repository.dart';
 
 import 'support/fakes.dart';
@@ -44,8 +45,9 @@ void main() {
     File(p.join(dir.path, 'catatan.txt')).writeAsStringSync('bukan audio');
     final items = await repository.list();
     expect(items.map((item) => item.name), ['baru', 'lama']);
-    expect(items[0].wav!.sampleRate, 48000);
-    expect(items[0].wav!.channels, 2);
+    expect(items[0].audio!.sampleRate, 48000);
+    expect(items[0].audio!.channels, 2);
+    expect(items[0].format, AudioFormat.wav16);
     expect(items[0].duration, const Duration(milliseconds: 500));
     expect(items[1].duration, const Duration(seconds: 2));
   });
