@@ -138,8 +138,8 @@ bool WavWriter::write(const float* interleaved, std::size_t frames) {
     switch (format_) {
       case WavSampleFormat::kInt16:
         for (std::size_t i = 0; i < samples; ++i) {
-          const float dither = nextDither() - nextDither();
-          const float scaled = interleaved[i] * 32767.0f + dither;
+          const float dither = exact_ ? 0.0f : nextDither() - nextDither();
+          const float scaled = interleaved[i] * (exact_ ? 32768.0f : 32767.0f) + dither;
           const long q = std::lrint(std::clamp(scaled, -32768.0f, 32767.0f));
           const uint16_t u = static_cast<uint16_t>(static_cast<int16_t>(q));
           out[2 * i] = static_cast<uint8_t>(u & 0xFFu);
@@ -148,7 +148,8 @@ bool WavWriter::write(const float* interleaved, std::size_t frames) {
         break;
       case WavSampleFormat::kInt24:
         for (std::size_t i = 0; i < samples; ++i) {
-          const float scaled = interleaved[i] * 8388607.0f;
+          const double scaled_value = static_cast<double>(interleaved[i]) * (exact_ ? 8388608.0 : 8388607.0);
+          const float scaled = static_cast<float>(scaled_value);
           const long q = std::lrint(std::clamp(scaled, -8388608.0f, 8388607.0f));
           const uint32_t u = static_cast<uint32_t>(static_cast<int32_t>(q));
           out[3 * i] = static_cast<uint8_t>(u & 0xFFu);

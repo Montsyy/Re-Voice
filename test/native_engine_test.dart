@@ -71,7 +71,7 @@ void main() {
         path: source,
         sizeBytes: file.lengthSync(),
         modified: file.lastModifiedSync(),
-        wav: await readWavInfo(file),
+        audio: await readAudioInfo(file),
       );
       final exporter = AudioExporter(NativeAudioConverter(library!));
 
@@ -177,5 +177,138 @@ void main() {
       expect(status.lengthFrames, info.frames);
       expect(engine.playerClose(), EngineResult.ok);
     });
+
+    test('rekam langsung ke Opus dan FLAC, lalu info, peaks, dan trim lewat isolate', () async {
+      expect(engine.start(deviceIndex: kDefaultDeviceIndex, sampleRate: 48000, channels: 1), EngineResult.ok);
+      final opus = p.join(temp.path, 'uji.opus');
+      expect(engine.startRecording(opus, format: AudioFormat.opus, option: 24), EngineResult.ok);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(engine.stopRecording(), EngineResult.ok);
+      final flac = p.join(temp.path, 'uji.flac');
+      expect(engine.startRecording(flac, format: AudioFormat.flac, option: 16), EngineResult.ok);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(engine.stopRecording(), EngineResult.ok);
+      expect(engine.stop(), EngineResult.ok);
+
+      final opusInfo = (await readAudioInfo(File(opus)))!;
+      expect(opusInfo.container, AudioContainer.opus);
+      expect(opusInfo.inputSampleRate, 48000);
+      expect(opusInfo.duration, isNotNull);
+      final flacInfo = (await readAudioInfo(File(flac)))!;
+      expect(flacInfo.container, AudioContainer.flac);
+      expect(flacInfo.bitsPerSample, 16);
+      expect(flacInfo.duration!.inMilliseconds, greaterThan(100));
+
+      final converter = NativeAudioConverter(library!);
+      final native = (await converter.info(flac))!;
+      expect(native.container, AudioContainer.flac);
+      expect(native.sampleRate, 48000);
+      expect(native.lengthFrames, flacInfo.frames);
+      final peaks = (await converter.peaks(flac, 64))!;
+      expect(peaks.length, 64);
+      expect(await converter.info(p.join(temp.path, 'tidak-ada.wav')), isNull);
+
+      final trimmed = p.join(temp.path, 'potong.flac');
+      final half = native.lengthFrames ~/ 2;
+      expect(
+        await converter.trim(
+          source: flac,
+          target: trimmed,
+          startFrame: 0,
+          endFrame: half,
+          formatCode: AudioFormat.flac.code,
+          option: 16,
+        ),
+        EngineResult.ok,
+      );
+      expect((await converter.info(trimmed))!.lengthFrames, half);
+      expect(
+        await converter.trim(
+          source: flac,
+          target: trimmed,
+          startFrame: 10,
+          endFrame: 10,
+          formatCode: AudioFormat.flac.code,
+          option: 16,
+        ),
+        EngineResult.invalidArgument,
+      );
+
+      expect(engine.playerOpen(opus), EngineResult.ok);
+      expect(engine.playerStatus().sampleRate, 48000);
+      expect(engine.playerClose(), EngineResult.ok);
+    });
+
+    test('API transkrip: status, bahasa, dan model tidak valid', () async {
+      expect(engine.transcriberStatus().modelState, ModelState.none);
+      expect(engine.setLiveTranscription(enabled: true, language: 'xx-tidak-ada'), EngineResult.invalidArgument);
+      expect(engine.setLiveTranscription(enabled: false, language: 'id'), EngineResult.ok);
+      expect(engine.readTranscript(), isEmpty);
+      expect(engine.transcribeFile(p.join(temp.path, 'a.wav'), language: 'id'), EngineResult.invalidState);
+      expect(engine.cancelTranscription(), EngineResult.ok);
+      if (!engine.transcriptionAvailable) {
+        expect(engine.loadTranscriptionModel(p.join(temp.path, 'model.bin')), EngineResult.unsupported);
+        return;
+      }
+      final bogus = File(p.join(temp.path, 'model.bin'))..writeAsBytesSync(List<int>.filled(4096, 7));
+      expect(engine.loadTranscriptionModel(bogus.path), EngineResult.ok);
+      var status = engine.transcriberStatus();
+      for (var i = 0; i < 200 && status.modelState == ModelState.loading; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        status = engine.transcriberStatus();
+      }
+      expect(status.modelState, ModelState.failed);
+      expect(status.modelError, isNot(EngineResult.ok));
+      expect(status.sessionActive, isFalse);
+      expect(engine.unloadTranscriptionModel(), EngineResult.ok);
+      expect(engine.transcriberStatus().modelState, ModelState.none);
+    });
+
+    final testModel = Platform.environment['REVOICE_WHISPER_TEST_MODEL'];
+    test(
+      'transkrip file dengan model uji whisper berjalan sampai selesai',
+      skip: testModel == null || !File(testModel).existsSync() ? 'REVOICE_WHISPER_TEST_MODEL tidak diset.' : false,
+      () async {
+        if (!engine.transcriptionAvailable) {
+          return;
+        }
+        expect(engine.loadTranscriptionModel(testModel!), EngineResult.ok);
+        var status = engine.transcriberStatus();
+        for (var i = 0; i < 500 && status.modelState == ModelState.loading; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          status = engine.transcriberStatus();
+        }
+        expect(status.modelState, ModelState.ready);
+        final source = p.join(temp.path, 'nada.wav');
+        final samples = Int16List(16000 * 3);
+        for (var i = 0; i < samples.length; i++) {
+          samples[i] = (8000 * math.sin(2 * math.pi * 220 * i / 16000)).round();
+        }
+        final header = ByteData(44)
+          ..setUint32(0, 0x46464952, Endian.little)
+          ..setUint32(4, 36 + samples.lengthInBytes, Endian.little)
+          ..setUint32(8, 0x45564157, Endian.little)
+          ..setUint32(12, 0x20746d66, Endian.little)
+          ..setUint32(16, 16, Endian.little)
+          ..setUint16(20, 1, Endian.little)
+          ..setUint16(22, 1, Endian.little)
+          ..setUint32(24, 16000, Endian.little)
+          ..setUint32(28, 32000, Endian.little)
+          ..setUint16(32, 2, Endian.little)
+          ..setUint16(34, 16, Endian.little)
+          ..setUint32(36, 0x61746164, Endian.little)
+          ..setUint32(40, samples.lengthInBytes, Endian.little);
+        File(source).writeAsBytesSync([...header.buffer.asUint8List(), ...samples.buffer.asUint8List()]);
+        expect(engine.transcribeFile(source, language: 'en'), EngineResult.ok);
+        status = engine.transcriberStatus();
+        for (var i = 0; i < 3000 && status.sessionActive; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          status = engine.transcriberStatus();
+        }
+        expect(status.sessionActive, isFalse);
+        expect(status.processed.inMilliseconds, greaterThan(2500));
+        expect(engine.readTranscript().length, status.segmentCount);
+      },
+    );
   });
 }

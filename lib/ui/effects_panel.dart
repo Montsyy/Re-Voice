@@ -133,10 +133,18 @@ class SignalChain extends StatelessWidget {
 
     Widget arrow() => Icon(Icons.arrow_forward_rounded, size: 14, color: theme.colorScheme.outline);
 
+    String state(EffectKind kind) => settings.isEnabled(kind) ? 'aktif' : 'bypass';
+    const shortNames = {
+      EffectKind.highPass: 'HPF',
+      EffectKind.gain: 'Gain',
+      EffectKind.noiseSuppression: 'NS',
+      EffectKind.gate: 'Gate',
+      EffectKind.compressor: 'Comp',
+    };
+
     return Semantics(
-      label: 'Rantai sinyal: Mic, Gain ${settings.isEnabled(EffectKind.gain) ? 'aktif' : 'bypass'}, '
-          'Noise Gate ${settings.isEnabled(EffectKind.gate) ? 'aktif' : 'bypass'}, '
-          'Compressor ${settings.isEnabled(EffectKind.compressor) ? 'aktif' : 'bypass'}, WAV',
+      label: 'Rantai sinyal: Mic, '
+          '${EffectKind.values.map((kind) => '${kind.title} ${state(kind)}').join(', ')}, File',
       child: ExcludeSemantics(
         child: Wrap(
           spacing: 4,
@@ -144,14 +152,12 @@ class SignalChain extends StatelessWidget {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             node('Mic'),
+            for (final kind in EffectKind.values) ...[
+              arrow(),
+              node(shortNames[kind]!, enabled: settings.isEnabled(kind)),
+            ],
             arrow(),
-            node('Gain', enabled: settings.isEnabled(EffectKind.gain)),
-            arrow(),
-            node('Gate', enabled: settings.isEnabled(EffectKind.gate)),
-            arrow(),
-            node('Comp', enabled: settings.isEnabled(EffectKind.compressor)),
-            arrow(),
-            node('WAV + Visual'),
+            node('File + Visual'),
           ],
         ),
       ),

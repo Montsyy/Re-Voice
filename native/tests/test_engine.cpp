@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -146,7 +147,7 @@ void testInvalidStateTransitions() {
     return;
   }
   const std::string path = tempPath("revoice_engine_invalid.wav");
-  CHECK(rv_engine_start_recording(engine, path.c_str(), RV_SAMPLE_FORMAT_S16) == RV_ERROR_INVALID_STATE);
+  CHECK(rv_engine_start_recording(engine, path.c_str(), RV_SAMPLE_FORMAT_S16, 0) == RV_ERROR_INVALID_STATE);
   CHECK(rv_engine_stop_recording(engine) == RV_ERROR_INVALID_STATE);
   CHECK(rv_engine_set_recording_paused(engine, 1) == RV_ERROR_INVALID_STATE);
   CHECK(rv_engine_start(engine, RV_DEFAULT_DEVICE, 48000, 3) == RV_ERROR_INVALID_ARGUMENT);
@@ -154,9 +155,9 @@ void testInvalidStateTransitions() {
   CHECK(rv_engine_start(engine, 1000, 48000, 1) == RV_ERROR_INVALID_ARGUMENT);
   CHECK(rv_engine_start(engine, RV_DEFAULT_DEVICE, 48000, 1) == RV_OK);
   CHECK(rv_engine_start(engine, RV_DEFAULT_DEVICE, 48000, 1) == RV_ERROR_INVALID_STATE);
-  CHECK(rv_engine_start_recording(engine, "", RV_SAMPLE_FORMAT_S16) == RV_ERROR_INVALID_ARGUMENT);
-  CHECK(rv_engine_start_recording(engine, path.c_str(), 42) == RV_ERROR_INVALID_ARGUMENT);
-  CHECK(rv_engine_start_recording(engine, tempPath("missing_revoice_dir/x.wav").c_str(), RV_SAMPLE_FORMAT_S16) ==
+  CHECK(rv_engine_start_recording(engine, "", RV_SAMPLE_FORMAT_S16, 0) == RV_ERROR_INVALID_ARGUMENT);
+  CHECK(rv_engine_start_recording(engine, path.c_str(), 42, 0) == RV_ERROR_INVALID_ARGUMENT);
+  CHECK(rv_engine_start_recording(engine, tempPath("missing_revoice_dir/x.wav").c_str(), RV_SAMPLE_FORMAT_S16, 0) ==
         RV_ERROR_FILE_OPEN);
   CHECK(snapshot(engine).state == RV_STATE_MONITORING);
   CHECK(rv_engine_stop(engine) == RV_OK);
@@ -181,7 +182,7 @@ void testRecordingLifecycle(uint32_t sample_rate) {
   CHECK(s.recorded_frames == 0u);
 
   const std::string path = tempPath(sample_rate == 44100 ? "revoice_engine_44k.wav" : "revoice_engine_48k.wav");
-  CHECK(rv_engine_start_recording(engine, path.c_str(), RV_SAMPLE_FORMAT_S16) == RV_OK);
+  CHECK(rv_engine_start_recording(engine, path.c_str(), RV_SAMPLE_FORMAT_S16, 0) == RV_OK);
   CHECK(snapshot(engine).state == RV_STATE_RECORDING);
   sleepMs(400);
   CHECK(rv_engine_set_recording_paused(engine, 1) == RV_OK);
@@ -268,7 +269,7 @@ void testStopWhileRecordingFinalizesFile() {
   }
   const std::string path = tempPath("revoice_engine_destroy.wav");
   CHECK(rv_engine_start(engine, RV_DEFAULT_DEVICE, 48000, 2) == RV_OK);
-  CHECK(rv_engine_start_recording(engine, path.c_str(), RV_SAMPLE_FORMAT_S16) == RV_OK);
+  CHECK(rv_engine_start_recording(engine, path.c_str(), RV_SAMPLE_FORMAT_S16, 0) == RV_OK);
   sleepMs(300);
   rv_engine_destroy(engine);
   const auto bytes = readFile(path);
@@ -579,6 +580,443 @@ void testExportErrors() {
   std::remove(wav.c_str());
 }
 
+struct WavData {
+  uint16_t tag = 0;
+  uint16_t channels = 0;
+  uint16_t bits = 0;
+  uint32_t rate = 0;
+  std::vector<double> samples;
+};
+
+bool readWav(const std::string& path, WavData& out) {
+  const std::vector<uint8_t> b = readFile(path);
+  if (b.size() < 12 || std::memcmp(b.data(), "RIFF", 4) != 0 || std::memcmp(b.data() + 8, "WAVE", 4) != 0) {
+    return false;
+  }
+  std::size_t offset = 12;
+  bool have_fmt = false;
+  while (offset + 8 <= b.size()) {
+    const uint32_t size = u32At(b, offset + 4);
+    const std::size_t body = offset + 8;
+    if (std::memcmp(b.data() + offset, "fmt ", 4) == 0 && body + 16 <= b.size()) {
+      out.tag = static_cast<uint16_t>(b[body] | (b[body + 1] << 8));
+      out.channels = static_cast<uint16_t>(b[body + 2] | (b[body + 3] << 8));
+      out.rate = u32At(b, body + 4);
+      out.bits = static_cast<uint16_t>(b[body + 14] | (b[body + 15] << 8));
+      have_fmt = true;
+    } else if (std::memcmp(b.data() + offset, "data", 4) == 0 && have_fmt) {
+      const std::size_t end = std::min<std::size_t>(b.size(), body + size);
+      const std::size_t step = out.bits / 8u;
+      for (std::size_t i = body; i + step <= end; i += step) {
+        if (out.tag == 3 && out.bits == 32) {
+          float v = 0.0f;
+          std::memcpy(&v, b.data() + i, 4);
+          out.samples.push_back(v);
+        } else if (out.bits == 16) {
+          out.samples.push_back(static_cast<int16_t>(b[i] | (b[i + 1] << 8)));
+        } else if (out.bits == 24) {
+          int32_t v = static_cast<int32_t>(b[i] | (b[i + 1] << 8) | (b[i + 2] << 16));
+          if ((v & 0x800000) != 0) {
+            v -= 0x1000000;
+          }
+          out.samples.push_back(v);
+        }
+      }
+      return true;
+    }
+    offset = body + size + (size & 1u);
+  }
+  return false;
+}
+
+void testRecordingCompressedFormats() {
+  struct Case {
+    int32_t format;
+    int32_t option;
+    uint32_t rate;
+    uint32_t channels;
+    int32_t container;
+    const char* name;
+  };
+  const Case cases[] = {
+      {RV_FORMAT_FLAC, 16, 44100, 1, RV_CONTAINER_FLAC, "revoice_rec16.flac"},
+      {RV_FORMAT_FLAC, 24, 48000, 2, RV_CONTAINER_FLAC, "revoice_rec24.flac"},
+      {RV_FORMAT_OPUS, 32, 44100, 1, RV_CONTAINER_OPUS, "revoice_rec32.opus"},
+      {RV_FORMAT_OPUS, 96, 48000, 2, RV_CONTAINER_OPUS, "revoice_rec96.opus"},
+  };
+  for (const Case& c : cases) {
+    rv_engine* engine = rv_engine_create(RV_ENGINE_FLAG_NULL_BACKEND);
+    CHECK(engine != nullptr);
+    if (engine == nullptr) {
+      continue;
+    }
+    CHECK(rv_engine_start(engine, RV_DEFAULT_DEVICE, c.rate, c.channels) == RV_OK);
+    const std::string path = tempPath(c.name);
+    CHECK(rv_engine_start_recording(engine, path.c_str(), c.format, c.option) == RV_OK);
+    sleepMs(500);
+    CHECK(rv_engine_stop_recording(engine) == RV_OK);
+    const rv_snapshot s = snapshot(engine);
+    CHECK(s.last_error == RV_OK);
+    CHECK(s.dropped_frames == 0u);
+    const uint64_t recorded = s.recorded_frames;
+    CHECK(recorded > c.rate / 4u);
+    rv_audio_info info{};
+    CHECK(rv_audio_get_info(path.c_str(), &info) == RV_OK);
+    CHECK(info.container == c.container);
+    CHECK(info.channels == c.channels);
+    const double expected = c.format == RV_FORMAT_OPUS ? static_cast<double>(recorded) * 48000.0 / c.rate
+                                                       : static_cast<double>(recorded);
+    CHECK(info.sample_rate == (c.format == RV_FORMAT_OPUS ? 48000u : c.rate));
+    CHECK_NEAR(static_cast<double>(info.length_frames), expected, c.format == RV_FORMAT_OPUS ? 2.0 : 0.0);
+    if (c.format == RV_FORMAT_FLAC) {
+      FlacCapture capture;
+      CHECK(decodeFlac(path, capture));
+      CHECK(capture.bits == static_cast<uint32_t>(c.option));
+      CHECK(capture.samples.size() == recorded * c.channels);
+    }
+    const std::size_t bytes = readFile(path).size();
+    CHECK(bytes > 0u && bytes < recorded * c.channels * 2u);
+    CHECK(rv_engine_player_open(engine, path.c_str()) == RV_OK);
+    rv_player_status p = playerStatus(engine);
+    CHECK(p.length_frames == info.length_frames);
+    CHECK(p.sample_rate == info.sample_rate);
+    CHECK(rv_engine_player_seek(engine, info.length_frames / 2) == RV_OK);
+    CHECK(rv_engine_player_play(engine) == RV_OK);
+    sleepMs(500);
+    p = playerStatus(engine);
+    CHECK(p.state == RV_PLAYER_FINISHED);
+    CHECK(p.position_frames == info.length_frames);
+    CHECK(rv_engine_player_close(engine) == RV_OK);
+    CHECK(rv_engine_stop(engine) == RV_OK);
+    rv_engine_destroy(engine);
+    std::remove(path.c_str());
+  }
+}
+
+void testAudioInfoAndPeaks() {
+  const uint32_t rate = 44100;
+  const uint32_t frames = rate;
+  std::vector<int32_t> source;
+  for (uint32_t i = 0; i < frames; ++i) {
+    const double amplitude = i < frames / 2 ? 0.25 : 0.75;
+    const int32_t v = static_cast<int32_t>(std::lround(amplitude * 32767.0 * std::sin(2.0 * 3.14159265358979 * 300.0 * i / rate)));
+    source.push_back(v);
+    source.push_back(-v / 2);
+  }
+  const std::string wav = tempPath("revoice_info.wav");
+  const std::string flac = tempPath("revoice_info.flac");
+  const std::string opus = tempPath("revoice_info.opus");
+  writePcmWav(wav, rate, 2, 16, source);
+  CHECK(rv_export_audio(wav.c_str(), flac.c_str(), RV_FORMAT_FLAC, 16) == RV_OK);
+  CHECK(rv_export_audio(wav.c_str(), opus.c_str(), RV_FORMAT_OPUS, 64) == RV_OK);
+  struct Case {
+    const std::string* path;
+    int32_t container;
+    uint32_t rate;
+    uint64_t length;
+  };
+  const Case cases[] = {
+      {&wav, RV_CONTAINER_WAV, rate, frames},
+      {&flac, RV_CONTAINER_FLAC, rate, frames},
+      {&opus, RV_CONTAINER_OPUS, 48000, static_cast<uint64_t>(frames) * 48000u / rate},
+  };
+  for (const Case& c : cases) {
+    rv_audio_info info{};
+    CHECK(rv_audio_get_info(c.path->c_str(), &info) == RV_OK);
+    CHECK(info.container == c.container);
+    CHECK(info.channels == 2u);
+    CHECK(info.sample_rate == c.rate);
+    CHECK_NEAR(static_cast<double>(info.length_frames), static_cast<double>(c.length), 1.0);
+    const int32_t buckets = 20;
+    float low[buckets];
+    float high[buckets];
+    CHECK(rv_audio_get_peaks(c.path->c_str(), buckets, low, high) == RV_OK);
+    for (int32_t b = 1; b < buckets - 1; ++b) {
+      const double expected = b < buckets / 2 ? 0.25 : 0.75;
+      if (b == buckets / 2 - 1 || b == buckets / 2) {
+        continue;
+      }
+      CHECK_NEAR(high[b], expected, 0.03);
+      CHECK_NEAR(low[b], -expected, 0.03);
+    }
+  }
+  rv_audio_info info{};
+  float low[4];
+  float high[4];
+  CHECK(rv_audio_get_info(nullptr, &info) == RV_ERROR_INVALID_ARGUMENT);
+  CHECK(rv_audio_get_info(wav.c_str(), nullptr) == RV_ERROR_INVALID_ARGUMENT);
+  CHECK(rv_audio_get_info(tempPath("revoice_missing_info.wav").c_str(), &info) == RV_ERROR_FILE_READ);
+  CHECK(rv_audio_get_peaks(wav.c_str(), 0, low, high) == RV_ERROR_INVALID_ARGUMENT);
+  CHECK(rv_audio_get_peaks(wav.c_str(), 4, nullptr, high) == RV_ERROR_INVALID_ARGUMENT);
+  const std::string junk = tempPath("revoice_junk.opus");
+  {
+    std::ofstream file(junk, std::ios::binary);
+    file << "OggS this is not a real ogg opus stream";
+  }
+  CHECK(rv_audio_get_info(junk.c_str(), &info) == RV_ERROR_FILE_READ);
+  std::remove(junk.c_str());
+  std::remove(wav.c_str());
+  std::remove(flac.c_str());
+  std::remove(opus.c_str());
+}
+
+void testTrimWavExact() {
+  const uint32_t rate = 48000;
+  const uint16_t channels = 2;
+  const std::vector<int32_t> source = syntheticPcm(rate, channels, rate * 2, 32767.0);
+  const std::string wav = tempPath("revoice_trim_src.wav");
+  const std::string out = tempPath("revoice_trim_out.wav");
+  writePcmWav(wav, rate, channels, 16, source);
+  const uint64_t start = 12345;
+  const uint64_t end = 60000;
+  CHECK(rv_trim_audio(wav.c_str(), out.c_str(), start, end, RV_FORMAT_WAV_S16, 0) == RV_OK);
+  WavData data;
+  CHECK(readWav(out, data));
+  CHECK(data.channels == channels);
+  CHECK(data.rate == rate);
+  CHECK(data.bits == 16);
+  const uint64_t span = end - start;
+  CHECK(data.samples.size() == span * channels);
+  const uint64_t fade = 144;
+  if (data.samples.size() == span * channels) {
+    int mismatches = 0;
+    for (uint64_t f = fade; f + fade < span; ++f) {
+      for (uint16_t c = 0; c < channels; ++c) {
+        if (data.samples[f * channels + c] != source[(start + f) * channels + c]) {
+          ++mismatches;
+        }
+      }
+    }
+    CHECK(mismatches == 0);
+    CHECK(data.samples[0] == 0.0);
+    CHECK(data.samples[(span - 1) * channels] == 0.0);
+    CHECK(std::fabs(data.samples[(fade / 2) * channels]) <= std::fabs(source[(start + fade / 2) * channels]) * 0.5 + 1.0);
+  }
+  CHECK(rv_trim_audio(wav.c_str(), out.c_str(), rate * 2 - 100, rate * 10, RV_FORMAT_WAV_S16, 0) == RV_OK);
+  WavData tail;
+  CHECK(readWav(out, tail));
+  CHECK(tail.samples.size() == 100u * channels);
+  const std::string flac = tempPath("revoice_trim_out.flac");
+  CHECK(rv_trim_audio(wav.c_str(), flac.c_str(), start, end, RV_FORMAT_FLAC, 16) == RV_OK);
+  FlacCapture capture;
+  CHECK(decodeFlac(flac, capture));
+  CHECK(capture.samples.size() == span * channels);
+  if (capture.samples.size() == data.samples.size()) {
+    bool same = true;
+    for (std::size_t i = 0; i < data.samples.size(); ++i) {
+      same = same && capture.samples[i] == static_cast<int32_t>(data.samples[i]);
+    }
+    CHECK(same);
+  }
+  CHECK(rv_trim_audio(wav.c_str(), out.c_str(), 500, 500, RV_FORMAT_WAV_S16, 0) == RV_ERROR_INVALID_ARGUMENT);
+  CHECK(rv_trim_audio(wav.c_str(), out.c_str(), rate * 3, rate * 4, RV_FORMAT_WAV_S16, 0) == RV_ERROR_INVALID_ARGUMENT);
+  CHECK(rv_trim_audio(wav.c_str(), wav.c_str(), 0, 100, RV_FORMAT_WAV_S16, 0) == RV_ERROR_INVALID_ARGUMENT);
+  CHECK(rv_trim_audio(wav.c_str(), out.c_str(), 0, 100, RV_FORMAT_OPUS, 1000) == RV_ERROR_INVALID_ARGUMENT);
+  CHECK(rv_trim_audio(nullptr, out.c_str(), 0, 100, RV_FORMAT_WAV_S16, 0) == RV_ERROR_INVALID_ARGUMENT);
+  std::remove(wav.c_str());
+  std::remove(out.c_str());
+  std::remove(flac.c_str());
+}
+
+void testTrimOpusSeekAccuracy() {
+  const uint32_t rate = 48000;
+  const uint32_t frames = rate * 3;
+  std::vector<int32_t> source;
+  for (uint32_t i = 0; i < frames; ++i) {
+    const double t = static_cast<double>(i) / rate;
+    const double v = 0.4 * std::sin(2.0 * 3.14159265358979 * (200.0 * t + 150.0 * t * t)) * (0.6 + 0.4 * std::sin(7.0 * t));
+    source.push_back(static_cast<int32_t>(std::lround(v * 32767.0)));
+  }
+  const std::string wav = tempPath("revoice_seek_src.wav");
+  const std::string opus = tempPath("revoice_seek.opus");
+  const std::string full = tempPath("revoice_seek_full.wav");
+  const std::string part = tempPath("revoice_seek_part.wav");
+  const std::string part_opus = tempPath("revoice_seek_part.opus");
+  writePcmWav(wav, rate, 1, 16, source);
+  CHECK(rv_export_audio(wav.c_str(), opus.c_str(), RV_FORMAT_OPUS, 64) == RV_OK);
+  CHECK(rv_export_audio(opus.c_str(), full.c_str(), RV_FORMAT_WAV_F32, 0) == RV_OK);
+  WavData whole;
+  CHECK(readWav(full, whole));
+  CHECK(whole.samples.size() == frames);
+  double lag_error = 0.0;
+  double lag_energy = 0.0;
+  for (std::size_t i = 2000; i + 2000 < whole.samples.size() && i < source.size(); ++i) {
+    const double diff = whole.samples[i] - source[i] / 32768.0;
+    lag_error += diff * diff;
+    lag_energy += (source[i] / 32768.0) * (source[i] / 32768.0);
+  }
+  CHECK(lag_energy > 0.0 && 10.0 * std::log10(lag_energy / std::max(lag_error, 1e-12)) > 10.0);
+  const uint64_t starts[] = {1, 960, 4321, 50000, 96000, 120001};
+  for (uint64_t start : starts) {
+    const uint64_t end = std::min<uint64_t>(frames, start + 9000);
+    CHECK(rv_trim_audio(opus.c_str(), part.c_str(), start, end, RV_FORMAT_WAV_F32, 0) == RV_OK);
+    WavData cut;
+    CHECK(readWav(part, cut));
+    CHECK(cut.samples.size() == end - start);
+    double worst = 0.0;
+    for (std::size_t f = 200; f + 200 < cut.samples.size(); ++f) {
+      worst = std::max(worst, std::fabs(cut.samples[f] - whole.samples[start + f]));
+    }
+    CHECK(worst < 0.02);
+  }
+  CHECK(rv_trim_audio(opus.c_str(), part_opus.c_str(), 24000, 72000, RV_FORMAT_OPUS, 48) == RV_OK);
+  rv_audio_info info{};
+  CHECK(rv_audio_get_info(part_opus.c_str(), &info) == RV_OK);
+  CHECK_NEAR(static_cast<double>(info.length_frames), 48000.0, 1.0);
+  std::remove(wav.c_str());
+  std::remove(opus.c_str());
+  std::remove(full.c_str());
+  std::remove(part.c_str());
+  std::remove(part_opus.c_str());
+}
+
+rv_transcriber_status transcriberStatus(rv_engine* engine) {
+  rv_transcriber_status s{};
+  rv_engine_transcriber_get_status(engine, &s);
+  return s;
+}
+
+bool waitFor(rv_engine* engine, int timeout_ms, bool (*done)(const rv_transcriber_status&)) {
+  for (int waited = 0; waited < timeout_ms; waited += 20) {
+    if (done(transcriberStatus(engine))) {
+      return true;
+    }
+    sleepMs(20);
+  }
+  return done(transcriberStatus(engine));
+}
+
+void testTranscriptionApi() {
+  rv_engine* engine = rv_engine_create(RV_ENGINE_FLAG_NULL_BACKEND);
+  CHECK(engine != nullptr);
+  if (engine == nullptr) {
+    return;
+  }
+  rv_transcriber_status s = transcriberStatus(engine);
+  CHECK(s.model_state == RV_MODEL_NONE);
+  CHECK(s.session_active == 0);
+  CHECK(rv_engine_transcriber_get_status(engine, nullptr) == RV_ERROR_INVALID_ARGUMENT);
+  CHECK(rv_engine_transcriber_get_status(nullptr, &s) == RV_ERROR_INVALID_ARGUMENT);
+  CHECK(rv_engine_transcriber_set_live(engine, 1, "auto") == RV_OK);
+  CHECK(rv_engine_transcriber_set_live(engine, 1, nullptr) == RV_OK);
+  CHECK(rv_engine_transcriber_set_live(engine, 1, "this-is-not-a-language") == RV_ERROR_INVALID_ARGUMENT);
+  CHECK(rv_engine_transcribe_file(engine, tempPath("revoice_none.wav").c_str(), "auto") == RV_ERROR_INVALID_STATE);
+  rv_transcript_segment segment{};
+  char text[64];
+  CHECK(rv_engine_transcriber_get_segment(engine, 0, &segment, text, sizeof(text)) == RV_ERROR_INVALID_ARGUMENT);
+  CHECK(rv_engine_transcriber_get_segment(engine, 0, nullptr, text, sizeof(text)) == RV_ERROR_INVALID_ARGUMENT);
+  CHECK(rv_engine_transcriber_cancel(engine) == RV_OK);
+  CHECK(rv_engine_transcriber_unload_model(engine) == RV_OK);
+
+  CHECK(rv_engine_start(engine, RV_DEFAULT_DEVICE, 48000, 1) == RV_OK);
+  const std::string path = tempPath("revoice_live_without_model.wav");
+  CHECK(rv_engine_start_recording(engine, path.c_str(), RV_FORMAT_WAV_S16, 0) == RV_OK);
+  sleepMs(100);
+  CHECK(transcriberStatus(engine).live == 0);
+  CHECK(rv_engine_stop_recording(engine) == RV_OK);
+  std::remove(path.c_str());
+
+  if (rv_transcriber_available() == 0) {
+    CHECK(rv_engine_transcriber_load_model(engine, "model.bin", 0) == RV_ERROR_UNSUPPORTED);
+    rv_engine_destroy(engine);
+    return;
+  }
+  CHECK(rv_engine_transcriber_load_model(engine, tempPath("revoice_missing_model.bin").c_str(), 0) == RV_OK);
+  CHECK(waitFor(engine, 5000, [](const rv_transcriber_status& st) { return st.model_state != RV_MODEL_LOADING; }));
+  s = transcriberStatus(engine);
+  CHECK(s.model_state == RV_MODEL_FAILED);
+  CHECK(s.model_error == RV_ERROR_FILE_OPEN);
+  const std::string junk = tempPath("revoice_junk_model.bin");
+  {
+    std::ofstream file(junk, std::ios::binary);
+    file << "not a whisper model at all";
+  }
+  CHECK(rv_engine_transcriber_load_model(engine, junk.c_str(), 0) == RV_OK);
+  CHECK(waitFor(engine, 5000, [](const rv_transcriber_status& st) { return st.model_state != RV_MODEL_LOADING; }));
+  s = transcriberStatus(engine);
+  CHECK(s.model_state == RV_MODEL_FAILED);
+  CHECK(s.model_error == RV_ERROR_FILE_READ);
+  std::remove(junk.c_str());
+  rv_engine_destroy(engine);
+}
+
+#if defined(REVOICE_WHISPER_TEST_MODEL)
+void testTranscriptionWithWhisper() {
+  if (rv_transcriber_available() == 0) {
+    return;
+  }
+  rv_engine* engine = rv_engine_create(RV_ENGINE_FLAG_NULL_BACKEND);
+  CHECK(engine != nullptr);
+  if (engine == nullptr) {
+    return;
+  }
+  CHECK(rv_engine_transcriber_load_model(engine, REVOICE_WHISPER_TEST_MODEL, 2) == RV_OK);
+  CHECK(rv_engine_transcriber_load_model(engine, REVOICE_WHISPER_TEST_MODEL, 2) == RV_ERROR_INVALID_STATE ||
+        transcriberStatus(engine).model_state != RV_MODEL_LOADING);
+  CHECK(waitFor(engine, 20000, [](const rv_transcriber_status& st) { return st.model_state != RV_MODEL_LOADING; }));
+  rv_transcriber_status s = transcriberStatus(engine);
+  CHECK(s.model_state == RV_MODEL_READY);
+  CHECK(s.model_error == RV_OK);
+  CHECK(rv_engine_transcriber_set_live(engine, 1, "en") == RV_OK);
+
+  const uint32_t rate = 44100;
+  std::vector<int32_t> source;
+  for (uint32_t i = 0; i < rate * 4; ++i) {
+    const double t = static_cast<double>(i) / rate;
+    const double envelope = (t > 0.3 && t < 1.6) || (t > 2.4 && t < 3.6) ? 0.4 : 0.0;
+    source.push_back(static_cast<int32_t>(std::lround(envelope * 32767.0 * std::sin(2.0 * 3.14159265358979 * (180.0 + 60.0 * t) * t))));
+  }
+  const std::string wav = tempPath("revoice_transcribe.wav");
+  writePcmWav(wav, rate, 1, 16, source);
+  CHECK(rv_engine_transcribe_file(engine, wav.c_str(), "en") == RV_OK);
+  CHECK(rv_engine_transcribe_file(engine, wav.c_str(), "en") == RV_ERROR_INVALID_STATE);
+  CHECK(rv_engine_transcriber_unload_model(engine) == RV_ERROR_INVALID_STATE);
+  CHECK(waitFor(engine, 120000, [](const rv_transcriber_status& st) { return st.session_active == 0; }));
+  s = transcriberStatus(engine);
+  CHECK(s.last_error == RV_OK);
+  CHECK(s.processed_ms >= 3900u);
+  CHECK(s.pending_ms == 0u);
+  for (int32_t i = 0; i < s.segment_count; ++i) {
+    rv_transcript_segment segment{};
+    char text[512];
+    CHECK(rv_engine_transcriber_get_segment(engine, i, &segment, text, sizeof(text)) == RV_OK);
+    CHECK(segment.start_ms >= 0 && segment.end_ms >= segment.start_ms && segment.end_ms <= 4100);
+    CHECK(segment.text_length >= 0);
+    CHECK(std::strlen(text) <= static_cast<std::size_t>(segment.text_length));
+  }
+
+  CHECK(rv_engine_transcribe_file(engine, wav.c_str(), "auto") == RV_OK);
+  sleepMs(30);
+  CHECK(rv_engine_transcriber_cancel(engine) == RV_OK);
+  CHECK(waitFor(engine, 20000, [](const rv_transcriber_status& st) { return st.session_active == 0; }));
+  CHECK(transcriberStatus(engine).last_error == RV_OK);
+
+  CHECK(rv_engine_start(engine, RV_DEFAULT_DEVICE, 48000, 2) == RV_OK);
+  const std::string live = tempPath("revoice_live.opus");
+  CHECK(rv_engine_start_recording(engine, live.c_str(), RV_FORMAT_OPUS, 32) == RV_OK);
+  s = transcriberStatus(engine);
+  CHECK(s.live == 1);
+  CHECK(s.session_active == 1);
+  CHECK(s.input_open == 1);
+  CHECK(rv_engine_transcribe_file(engine, wav.c_str(), "en") == RV_ERROR_INVALID_STATE);
+  CHECK(rv_engine_transcriber_load_model(engine, REVOICE_WHISPER_TEST_MODEL, 2) == RV_ERROR_INVALID_STATE);
+  sleepMs(600);
+  CHECK(rv_engine_stop_recording(engine) == RV_OK);
+  CHECK(transcriberStatus(engine).live == 0);
+  CHECK(waitFor(engine, 20000, [](const rv_transcriber_status& st) { return st.session_active == 0; }));
+  s = transcriberStatus(engine);
+  CHECK(s.segment_count == 0);
+  CHECK(s.processed_ms >= 500u);
+  CHECK(s.last_error == RV_OK);
+
+  CHECK(rv_engine_start_recording(engine, live.c_str(), RV_FORMAT_WAV_S16, 0) == RV_OK);
+  sleepMs(200);
+  rv_engine_destroy(engine);
+  std::remove(wav.c_str());
+  std::remove(live.c_str());
+}
+#endif
+
 struct TestCase {
   const char* name;
   void (*run)();
@@ -600,6 +1038,14 @@ int main() {
       {"export wav formats", testExportWavFormats},
       {"export opus", testExportOpus},
       {"export errors", testExportErrors},
+      {"recording flac and opus", testRecordingCompressedFormats},
+      {"audio info and peaks", testAudioInfoAndPeaks},
+      {"trim wav exact", testTrimWavExact},
+      {"trim opus seek accuracy", testTrimOpusSeekAccuracy},
+      {"transcription api", testTranscriptionApi},
+#if defined(REVOICE_WHISPER_TEST_MODEL)
+      {"transcription with whisper", testTranscriptionWithWhisper},
+#endif
   };
   int failed_tests = 0;
   for (const TestCase& test : tests) {

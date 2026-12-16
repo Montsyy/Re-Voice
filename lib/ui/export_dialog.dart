@@ -31,13 +31,11 @@ class _ExportOptionsDialogState extends State<ExportOptionsDialog> {
     if (widget.canConvert) {
       return true;
     }
-    final wav = widget.item.wav;
-    return wav != null && ExportFormat.matchingWav(wav) == format;
+    return widget.item.format == format;
   }
 
   String _subtitle(ExportFormat format) {
-    final wav = widget.item.wav;
-    final original = wav != null && ExportFormat.matchingWav(wav) == format;
+    final original = widget.item.format == format;
     final estimate = _options.copyWith(format: format).estimateBytes(widget.item);
     final size = estimate == null ? '' : ' · ${format == ExportFormat.flac || format == ExportFormat.opus ? '±' : ''}${formatBytes(estimate)}';
     return '${format.description}${original ? ' Format asli rekaman.' : ''}$size';
@@ -47,7 +45,7 @@ class _ExportOptionsDialogState extends State<ExportOptionsDialog> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final selectable = ExportFormat.values.where(_available).toList();
-    final format = selectable.contains(_options.format) ? _options.format : selectable.first;
+    final format = selectable.contains(_options.format) || selectable.isEmpty ? _options.format : selectable.first;
     return AlertDialog(
       title: Text(widget.title),
       content: SizedBox(
@@ -88,7 +86,7 @@ class _ExportOptionsDialogState extends State<ExportOptionsDialog> {
                         setState(() => _options = _options.copyWith(opusBitrateKbps: selection.first)),
                   ),
                   const SizedBox(height: 4),
-                  Text('kbps. 64 cukup untuk suara, 128 ke atas untuk musik.', style: theme.textTheme.bodySmall),
+                  Text('kbps. 32 sampai 64 cukup untuk suara, 128 ke atas untuk musik.', style: theme.textTheme.bodySmall),
                 ],
               ],
             ),

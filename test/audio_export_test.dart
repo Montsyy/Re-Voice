@@ -23,18 +23,44 @@ void main() {
       path: path,
       sizeBytes: file.lengthSync(),
       modified: file.lastModifiedSync(),
-      wav: await readWavInfo(file),
+      audio: await readAudioInfo(file),
     );
   }
 
-  test('RecordingSettings menyimpan format sampel ke JSON', () {
-    const settings = RecordingSettings(sampleFormat: SampleFormat.float32);
+  test('RecordingSettings menyimpan format dan bitrate ke JSON', () {
+    const settings = RecordingSettings(format: AudioFormat.wavFloat);
     final restored = RecordingSettings.fromJson(settings.toJson())!;
-    expect(restored.sampleFormat, SampleFormat.float32);
+    expect(restored.format, AudioFormat.wavFloat);
     expect(restored.formatLabel, 'WAV 32-bit float');
-    expect(RecordingSettings.fromJson({'sampleFormat': 'aneh'})!.sampleFormat, SampleFormat.pcm16);
-    expect(settings.sameInputAs(settings.copyWith(sampleFormat: SampleFormat.pcm16)), isTrue);
+    expect(RecordingSettings.fromJson({'format': 'aneh'})!.format, AudioFormat.wav16);
+    expect(settings.sameInputAs(settings.copyWith(format: AudioFormat.wav16)), isTrue);
     expect(settings.sameInputAs(settings.copyWith(sampleRate: 44100)), isFalse);
+    const opus = RecordingSettings(format: AudioFormat.opus, opusBitrateKbps: 24);
+    final opusRestored = RecordingSettings.fromJson(opus.toJson())!;
+    expect(opusRestored.format, AudioFormat.opus);
+    expect(opusRestored.opusBitrateKbps, 24);
+    expect(opusRestored.engineOption, 24);
+    expect(opusRestored.fileExtension, '.opus');
+    expect(opusRestored.formatLabel, 'Opus 24 kbps');
+    expect(RecordingSettings.fromJson({'format': 'opus', 'opusBitrateKbps': 7})!.opusBitrateKbps, 32);
+  });
+
+  test('pengaturan lama sampleFormat dimigrasikan', () {
+    expect(RecordingSettings.fromJson({'sampleFormat': 'pcm24'})!.format, AudioFormat.wav24);
+    expect(RecordingSettings.fromJson({'sampleFormat': 'float32'})!.format, AudioFormat.wavFloat);
+    expect(RecordingSettings.fromJson({'sampleFormat': 'pcm16'})!.format, AudioFormat.wav16);
+    expect(RecordingSettings.fromJson({'sampleFormat': 'aneh'})!.format, AudioFormat.wav16);
+  });
+
+  test('perkiraan ukuran per menit: Opus jauh lebih kecil dari WAV', () {
+    const wav = RecordingSettings(sampleRate: 48000, channels: 1);
+    expect(wav.bytesPerMinute(), 48000 * 60 * 2);
+    final opus = wav.copyWith(format: AudioFormat.opus, opusBitrateKbps: 32);
+    expect(opus.bytesPerMinute(), 240000);
+    expect(opus.bytesPerMinute(), lessThan(wav.bytesPerMinute() ~/ 20));
+    expect(wav.copyWith(format: AudioFormat.flac).bytesPerMinute(), lessThan(wav.bytesPerMinute()));
+    expect(wav.copyWith(format: AudioFormat.flac).engineOption, 16);
+    expect(wav.engineOption, 0);
   });
 
   test('format WAV yang sama disalin tanpa konversi', () async {
@@ -92,6 +118,6 @@ void main() {
     expect(wav, 44 + 48000 * 10 * 2);
     expect(opus, lessThan(wav ~/ 10));
     expect(flac, lessThan(wav));
-    expect(ExportFormat.matchingWav(item.wav!), ExportFormat.wav16);
+    expect(item.format, ExportFormat.wav16);
   });
 }

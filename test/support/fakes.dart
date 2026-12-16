@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:revoice/ffi/audio_bindings.dart';
 import 'package:revoice/state/audio_export.dart';
 import 'package:revoice/state/file_actions.dart';
+import 'package:revoice/state/model_downloader.dart';
 import 'package:revoice/state/platform_bridge.dart';
 
 void writeTestWav(String path, {int sampleRate = 48000, int channels = 1, int frames = 0, int bits = 16}) {
@@ -48,7 +49,27 @@ class FakeAudioEngine implements AudioEngineApi {
   int? lastDeviceIndex;
   int? lastRequestedSampleRate;
   int? lastRequestedChannels;
-  SampleFormat? lastFormat;
+  AudioFormat? lastFormat;
+  int? lastOption;
+  bool transcriptionSupported = true;
+  ModelState modelState = ModelState.none;
+  int modelError = EngineResult.ok;
+  int loadModelResult = EngineResult.ok;
+  String? loadedModelPath;
+  int unloadCalls = 0;
+  bool liveEnabled = false;
+  String liveLanguage = 'auto';
+  bool liveSession = false;
+  bool sessionActive = false;
+  bool sessionInputOpen = false;
+  int transcriberLastError = EngineResult.ok;
+  Duration transcribedProcessed = Duration.zero;
+  Duration transcribedPending = Duration.zero;
+  Duration transcribedDropped = Duration.zero;
+  final List<TranscriptPiece> transcriptPieces = [];
+  final List<(String, String)> fileTranscriptions = [];
+  int transcribeFileResult = EngineResult.ok;
+  int cancelTranscriptionCalls = 0;
   final Map<EngineParam, double> params = {for (final param in EngineParam.values) param: param.defaultValue};
   final List<(EngineParam, double)> paramLog = [];
   String? recordingPath;
@@ -129,7 +150,7 @@ class FakeAudioEngine implements AudioEngineApi {
   }
 
   @override
-  int startRecording(String path, {SampleFormat format = SampleFormat.pcm16}) {
+  int startRecording(String path, {AudioFormat format = AudioFormat.wav16, int option = 0}) {
     if (state != EngineState.monitoring) {
       return EngineResult.invalidState;
     }
@@ -139,8 +160,22 @@ class FakeAudioEngine implements AudioEngineApi {
     if (startRecordingResult != EngineResult.ok) {
       return startRecordingResult;
     }
-    writeTestWav(path, sampleRate: sampleRate, channels: channels);
+    if (format.isWav) {
+      writeTestWav(path, sampleRate: sampleRate, channels: channels);
+    } else {
+      File(path).writeAsBytesSync(List<int>.filled(64, 0), flush: true);
+    }
     lastFormat = format;
+    lastOption = option;
+    if (liveEnabled && modelState == ModelState.ready && !sessionActive) {
+      liveSession = true;
+      sessionActive = true;
+      sessionInputOpen = true;
+      transcriptPieces.clear();
+      transcriberLastError = EngineResult.ok;
+      transcribedProcessed = Duration.zero;
+      transcribedDropped = Duration.zero;
+    }
     recordingPath = path;
     recordedFrames = 0;
     droppedFrames = 0;
@@ -166,8 +201,12 @@ class FakeAudioEngine implements AudioEngineApi {
       return EngineResult.invalidState;
     }
     final path = recordingPath;
-    if (path != null) {
+    if (path != null && (lastFormat?.isWav ?? true)) {
       writeTestWav(path, sampleRate: sampleRate, channels: channels, frames: recordedFrames);
+    }
+    if (liveSession) {
+      liveSession = false;
+      sessionInputOpen = false;
     }
     recordingPath = null;
     recordingPaused = false;
@@ -284,9 +323,139 @@ class FakeAudioEngine implements AudioEngineApi {
         lengthFrames: playerLength,
       );
 
+  void addTranscript(String text, Duration start, Duration end) {
+    transcriptPieces.add(TranscriptPiece(start: start, end: end, text: text));
+  }
+
+  void finishTranscriberSession() {
+    sessionActive = false;
+    sessionInputOpen = false;
+    liveSession = false;
+  }
+
+  @override
+  bool get transcriptionAvailable => transcriptionSupported;
+
+  @override
+  int loadTranscriptionModel(String path, {int threads = 0}) {
+    if (!transcriptionSupported) {
+      return EngineResult.unsupported;
+    }
+    if (modelState == ModelState.loading || sessionActive) {
+      return EngineResult.invalidState;
+    }
+    if (loadModelResult != EngineResult.ok) {
+      return loadModelResult;
+    }
+    loadedModelPath = path;
+    modelState = ModelState.loading;
+    return EngineResult.ok;
+  }
+
+  void completeModelLoad({bool success = true, int error = EngineResult.fileRead}) {
+    modelState = success ? ModelState.ready : ModelState.failed;
+    modelError = success ? EngineResult.ok : error;
+  }
+
+  @override
+  int unloadTranscriptionModel() {
+    if (modelState == ModelState.loading || sessionActive) {
+      return EngineResult.invalidState;
+    }
+    unloadCalls++;
+    loadedModelPath = null;
+    modelState = ModelState.none;
+    return EngineResult.ok;
+  }
+
+  @override
+  int setLiveTranscription({required bool enabled, required String language}) {
+    liveEnabled = enabled;
+    liveLanguage = language;
+    return EngineResult.ok;
+  }
+
+  @override
+  TranscriberStatus transcriberStatus() => TranscriberStatus(
+        modelState: modelState,
+        modelError: modelError,
+        sessionActive: sessionActive,
+        inputOpen: sessionInputOpen,
+        live: liveSession,
+        segmentCount: transcriptPieces.length,
+        lastError: transcriberLastError,
+        pending: transcribedPending,
+        processed: transcribedProcessed,
+        dropped: transcribedDropped,
+        realtimeFactor: 0.2,
+      );
+
+  @override
+  List<TranscriptPiece> readTranscript({int from = 0}) =>
+      from >= transcriptPieces.length ? const [] : transcriptPieces.sublist(from);
+
+  @override
+  int transcribeFile(String path, {required String language}) {
+    if (transcribeFileResult != EngineResult.ok) {
+      return transcribeFileResult;
+    }
+    if (modelState != ModelState.ready || sessionActive) {
+      return EngineResult.invalidState;
+    }
+    fileTranscriptions.add((path, language));
+    sessionActive = true;
+    sessionInputOpen = true;
+    transcriptPieces.clear();
+    transcriberLastError = EngineResult.ok;
+    transcribedProcessed = Duration.zero;
+    return EngineResult.ok;
+  }
+
+  @override
+  int cancelTranscription() {
+    cancelTranscriptionCalls++;
+    sessionActive = false;
+    sessionInputOpen = false;
+    liveSession = false;
+    return EngineResult.ok;
+  }
+
   @override
   void dispose() {
     disposed = true;
+  }
+}
+
+class FakeModelDownloader implements ModelDownloader {
+  FakeModelDownloader({this.error, this.valid = true});
+
+  Object? error;
+  bool valid;
+  final List<Uri> requests = [];
+  Completer<void>? gate;
+
+  @override
+  Future<void> download(Uri uri, File target, {required DownloadToken token, DownloadProgress? onProgress}) async {
+    requests.add(uri);
+    onProgress?.call(0, 4 << 20);
+    final wait = gate;
+    if (wait != null) {
+      await wait.future;
+    }
+    if (token.isCancelled) {
+      throw const DownloadCancelled();
+    }
+    final failure = error;
+    if (failure != null) {
+      throw failure;
+    }
+    await target.parent.create(recursive: true);
+    final bytes = Uint8List(2 << 20);
+    if (valid) {
+      bytes.setAll(0, kGgmlMagic);
+    }
+    await target.writeAsBytes(bytes, flush: true);
+    onProgress?.call(bytes.length, bytes.length);
   }
 }
 
@@ -364,6 +533,7 @@ class FakeFileActions implements FileActions {
   final List<String> shared = [];
   final List<String> sharedMimeTypes = [];
   final List<String> exportRequests = [];
+  final List<String> textExportRequests = [];
   String? exportDirectory;
   final List<String> opened = [];
 
@@ -376,6 +546,13 @@ class FakeFileActions implements FileActions {
   @override
   Future<String?> pickExportTarget(String suggestedName, ExportFormat format) async {
     exportRequests.add(suggestedName);
+    final directory = exportDirectory;
+    return directory == null ? null : p.join(directory, suggestedName);
+  }
+
+  @override
+  Future<String?> pickTextTarget(String suggestedName, TextExportKind kind) async {
+    textExportRequests.add(suggestedName);
     final directory = exportDirectory;
     return directory == null ? null : p.join(directory, suggestedName);
   }
@@ -400,6 +577,62 @@ class FakeAudioConverter implements AudioConverter {
       await File(target).writeAsBytes(List<int>.filled(16, formatCode));
     }
     return result;
+  }
+
+  final List<({String source, String target, int startFrame, int endFrame, int formatCode, int option})> trims = [];
+  int infoSampleRate = 48000;
+  int infoChannels = 1;
+  int infoFrames = 48000 * 10;
+
+  @override
+  Future<int> trim({
+    required String source,
+    required String target,
+    required int startFrame,
+    required int endFrame,
+    required int formatCode,
+    required int option,
+  }) async {
+    trims.add((
+      source: source,
+      target: target,
+      startFrame: startFrame,
+      endFrame: endFrame,
+      formatCode: formatCode,
+      option: option,
+    ));
+    if (result == 0) {
+      if (formatCode <= AudioFormat.wavFloat.code) {
+        writeTestWav(target, sampleRate: infoSampleRate, channels: infoChannels, frames: endFrame - startFrame);
+      } else {
+        await File(target).writeAsBytes(List<int>.filled(32, formatCode));
+      }
+    }
+    return result;
+  }
+
+  @override
+  Future<NativeAudioInfo?> info(String path) async {
+    if (!File(path).existsSync()) {
+      return null;
+    }
+    return NativeAudioInfo(
+      sampleRate: infoSampleRate,
+      channels: infoChannels,
+      lengthFrames: infoFrames,
+      container: AudioContainer.wav,
+    );
+  }
+
+  @override
+  Future<WaveformPeaks?> peaks(String path, int buckets) async {
+    final low = Float32List(buckets);
+    final high = Float32List(buckets);
+    for (var i = 0; i < buckets; i++) {
+      high[i] = 0.5 * (i % 7) / 7;
+      low[i] = -high[i];
+    }
+    return WaveformPeaks(low, high);
   }
 }
 

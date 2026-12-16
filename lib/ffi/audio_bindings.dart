@@ -4,7 +4,7 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
-const int kEngineAbiVersion = 2;
+const int kEngineAbiVersion = 3;
 const int kWaveformPointsPerSecond = 100;
 const int kWaveformReadCapacity = 4096;
 const int kDefaultDeviceIndex = -1;
@@ -20,6 +20,8 @@ abstract final class EngineResult {
   static const int fileLimit = -7;
   static const int outOfMemory = -8;
   static const int fileRead = -9;
+  static const int unsupported = -10;
+  static const int transcribe = -11;
   static const int unknown = -100;
 }
 
@@ -43,15 +45,129 @@ enum PlayerState {
       code >= 0 && code < values.length ? values[code] : PlayerState.closed;
 }
 
-enum SampleFormat {
-  pcm16(0, 16),
-  pcm24(1, 24),
-  float32(2, 32);
+enum AudioContainer {
+  other,
+  wav,
+  flac,
+  opus;
 
-  const SampleFormat(this.code, this.bitsPerSample);
+  static AudioContainer fromCode(int code) =>
+      code >= 0 && code < values.length ? values[code] : AudioContainer.other;
+}
+
+enum AudioFormat {
+  wav16(0, 'wav', 'WAV 16-bit', 'audio/wav', 'Tanpa kompresi, didukung semua aplikasi.'),
+  wav24(1, 'wav', 'WAV 24-bit', 'audio/wav', 'Tanpa kompresi, resolusi lebih tinggi untuk editing.'),
+  wavFloat(2, 'wav', 'WAV 32-bit float', 'audio/wav', 'Tanpa kompresi, format kerja DAW.'),
+  flac(3, 'flac', 'FLAC', 'audio/flac', 'Lossless, sekitar setengah ukuran WAV.'),
+  opus(4, 'opus', 'Opus', 'audio/ogg', 'Lossy, file sangat kecil, ideal untuk suara dan dibagikan.');
+
+  const AudioFormat(this.code, this.extension, this.label, this.mimeType, this.description);
 
   final int code;
-  final int bitsPerSample;
+  final String extension;
+  final String label;
+  final String mimeType;
+  final String description;
+
+  bool get isWav => extension == 'wav';
+
+  AudioContainer get container => switch (this) {
+        AudioFormat.flac => AudioContainer.flac,
+        AudioFormat.opus => AudioContainer.opus,
+        _ => AudioContainer.wav,
+      };
+}
+
+enum ModelState {
+  none,
+  loading,
+  ready,
+  failed;
+
+  static ModelState fromCode(int code) => code >= 0 && code < values.length ? values[code] : ModelState.none;
+}
+
+class TranscriberStatus {
+  const TranscriberStatus({
+    required this.modelState,
+    required this.modelError,
+    required this.sessionActive,
+    required this.inputOpen,
+    required this.live,
+    required this.segmentCount,
+    required this.lastError,
+    required this.pending,
+    required this.processed,
+    required this.dropped,
+    required this.realtimeFactor,
+  });
+
+  static const TranscriberStatus none = TranscriberStatus(
+    modelState: ModelState.none,
+    modelError: EngineResult.ok,
+    sessionActive: false,
+    inputOpen: false,
+    live: false,
+    segmentCount: 0,
+    lastError: EngineResult.ok,
+    pending: Duration.zero,
+    processed: Duration.zero,
+    dropped: Duration.zero,
+    realtimeFactor: 0,
+  );
+
+  final ModelState modelState;
+  final int modelError;
+  final bool sessionActive;
+  final bool inputOpen;
+  final bool live;
+  final int segmentCount;
+  final int lastError;
+  final Duration pending;
+  final Duration processed;
+  final Duration dropped;
+  final double realtimeFactor;
+}
+
+class TranscriptPiece {
+  const TranscriptPiece({required this.start, required this.end, required this.text});
+
+  final Duration start;
+  final Duration end;
+  final String text;
+
+  @override
+  bool operator ==(Object other) =>
+      other is TranscriptPiece && other.start == start && other.end == end && other.text == text;
+
+  @override
+  int get hashCode => Object.hash(start, end, text);
+}
+
+class NativeAudioInfo {
+  const NativeAudioInfo({
+    required this.sampleRate,
+    required this.channels,
+    required this.lengthFrames,
+    required this.container,
+  });
+
+  final int sampleRate;
+  final int channels;
+  final int lengthFrames;
+  final AudioContainer container;
+
+  Duration get duration => framesToDuration(lengthFrames, sampleRate);
+}
+
+class WaveformPeaks {
+  const WaveformPeaks(this.min, this.max);
+
+  final Float32List min;
+  final Float32List max;
+
+  int get length => min.length;
 }
 
 enum EngineParam {
@@ -67,7 +183,11 @@ enum EngineParam {
   compRatio(9, 1, 20, 3),
   compAttackMs(10, 1, 100, 10),
   compReleaseMs(11, 10, 1000, 120),
-  compMakeupDb(12, 0, 24, 0);
+  compMakeupDb(12, 0, 24, 0),
+  hpfEnabled(13, 0, 1, 0),
+  hpfCutoffHz(14, 40, 250, 100),
+  nsEnabled(15, 0, 1, 0),
+  nsAmount(16, 0, 100, 100);
 
   const EngineParam(this.id, this.min, this.max, this.defaultValue);
 
@@ -79,7 +199,9 @@ enum EngineParam {
   bool get isSwitch =>
       this == EngineParam.gainEnabled ||
       this == EngineParam.gateEnabled ||
-      this == EngineParam.compEnabled;
+      this == EngineParam.compEnabled ||
+      this == EngineParam.hpfEnabled ||
+      this == EngineParam.nsEnabled;
 
   double clamp(double value) {
     if (value.isNaN) {
@@ -206,7 +328,7 @@ abstract interface class AudioEngineApi {
   List<InputDevice> refreshDevices();
   int start({required int deviceIndex, required int sampleRate, required int channels});
   int stop();
-  int startRecording(String path, {SampleFormat format = SampleFormat.pcm16});
+  int startRecording(String path, {AudioFormat format = AudioFormat.wav16, int option = 0});
   int setRecordingPaused(bool paused);
   int stopRecording();
   int setParam(EngineParam param, double value);
@@ -220,6 +342,14 @@ abstract interface class AudioEngineApi {
   int playerSeek(int frame);
   int playerClose();
   PlayerStatus playerStatus();
+  bool get transcriptionAvailable;
+  int loadTranscriptionModel(String path, {int threads = 0});
+  int unloadTranscriptionModel();
+  int setLiveTranscription({required bool enabled, required String language});
+  TranscriberStatus transcriberStatus();
+  List<TranscriptPiece> readTranscript({int from = 0});
+  int transcribeFile(String path, {required String language});
+  int cancelTranscription();
   void dispose();
 }
 
@@ -275,6 +405,59 @@ final class RvPlayerStatus extends Struct {
   external int lengthFrames;
 }
 
+final class RvTranscriberStatus extends Struct {
+  @Int32()
+  external int modelState;
+  @Int32()
+  external int modelError;
+  @Int32()
+  external int sessionActive;
+  @Int32()
+  external int inputOpen;
+  @Int32()
+  external int live;
+  @Int32()
+  external int segmentCount;
+  @Int32()
+  external int lastError;
+  @Int32()
+  external int reserved;
+  @Uint64()
+  external int pendingMs;
+  @Uint64()
+  external int processedMs;
+  @Uint64()
+  external int droppedMs;
+  @Float()
+  external double realtimeFactor;
+  @Float()
+  external double reservedF;
+}
+
+final class RvTranscriptSegment extends Struct {
+  @Int64()
+  external int startMs;
+  @Int64()
+  external int endMs;
+  @Int32()
+  external int textLength;
+  @Int32()
+  external int reserved;
+}
+
+final class RvAudioInfo extends Struct {
+  @Uint32()
+  external int sampleRate;
+  @Uint32()
+  external int channels;
+  @Uint64()
+  external int lengthFrames;
+  @Int32()
+  external int container;
+  @Int32()
+  external int reserved;
+}
+
 typedef _AbiVersionNative = Int32 Function();
 typedef _AbiVersionDart = int Function();
 typedef _ParamInfoNative = Int32 Function(Int32, Pointer<Float>, Pointer<Float>, Pointer<Float>);
@@ -293,8 +476,20 @@ typedef _DeviceDefaultNative = Int32 Function(Pointer<RvEngine>, Int32);
 typedef _DeviceDefaultDart = int Function(Pointer<RvEngine>, int);
 typedef _StartNative = Int32 Function(Pointer<RvEngine>, Int32, Uint32, Uint32);
 typedef _StartDart = int Function(Pointer<RvEngine>, int, int, int);
-typedef _StartRecordingNative = Int32 Function(Pointer<RvEngine>, Pointer<Utf8>, Int32);
-typedef _StartRecordingDart = int Function(Pointer<RvEngine>, Pointer<Utf8>, int);
+typedef _StartRecordingNative = Int32 Function(Pointer<RvEngine>, Pointer<Utf8>, Int32, Int32);
+typedef _StartRecordingDart = int Function(Pointer<RvEngine>, Pointer<Utf8>, int, int);
+typedef _VoidIntNative = Int32 Function();
+typedef _VoidIntDart = int Function();
+typedef _LoadModelNative = Int32 Function(Pointer<RvEngine>, Pointer<Utf8>, Int32);
+typedef _LoadModelDart = int Function(Pointer<RvEngine>, Pointer<Utf8>, int);
+typedef _SetLiveNative = Int32 Function(Pointer<RvEngine>, Int32, Pointer<Utf8>);
+typedef _SetLiveDart = int Function(Pointer<RvEngine>, int, Pointer<Utf8>);
+typedef _TranscriberStatusNative = Int32 Function(Pointer<RvEngine>, Pointer<RvTranscriberStatus>);
+typedef _TranscriberStatusDart = int Function(Pointer<RvEngine>, Pointer<RvTranscriberStatus>);
+typedef _SegmentNative = Int32 Function(Pointer<RvEngine>, Int32, Pointer<RvTranscriptSegment>, Pointer<Utf8>, Int32);
+typedef _SegmentDart = int Function(Pointer<RvEngine>, int, Pointer<RvTranscriptSegment>, Pointer<Utf8>, int);
+typedef _TranscribeFileNative = Int32 Function(Pointer<RvEngine>, Pointer<Utf8>, Pointer<Utf8>);
+typedef _TranscribeFileDart = int Function(Pointer<RvEngine>, Pointer<Utf8>, Pointer<Utf8>);
 typedef _EngineIntArgNative = Int32 Function(Pointer<RvEngine>, Int32);
 typedef _EngineIntArgDart = int Function(Pointer<RvEngine>, int);
 typedef _SetParamNative = Int32 Function(Pointer<RvEngine>, Int32, Float);
@@ -340,6 +535,77 @@ DynamicLibrary openEngineLibrary({String? overridePath}) =>
 
 typedef _ExportAudioNative = Int32 Function(Pointer<Utf8>, Pointer<Utf8>, Int32, Int32);
 typedef _ExportAudioDart = int Function(Pointer<Utf8>, Pointer<Utf8>, int, int);
+
+typedef _TrimAudioNative = Int32 Function(Pointer<Utf8>, Pointer<Utf8>, Uint64, Uint64, Int32, Int32);
+typedef _TrimAudioDart = int Function(Pointer<Utf8>, Pointer<Utf8>, int, int, int, int);
+typedef _AudioInfoNative = Int32 Function(Pointer<Utf8>, Pointer<RvAudioInfo>);
+typedef _AudioInfoDart = int Function(Pointer<Utf8>, Pointer<RvAudioInfo>);
+typedef _AudioPeaksNative = Int32 Function(Pointer<Utf8>, Int32, Pointer<Float>, Pointer<Float>);
+typedef _AudioPeaksDart = int Function(Pointer<Utf8>, int, Pointer<Float>, Pointer<Float>);
+
+int trimAudioWithLibrary(
+  String libraryPath,
+  String source,
+  String target,
+  int startFrame,
+  int endFrame,
+  int format,
+  int option,
+) {
+  final library = DynamicLibrary.open(libraryPath);
+  final trim = library.lookupFunction<_TrimAudioNative, _TrimAudioDart>('rv_trim_audio');
+  final sourcePtr = source.toNativeUtf8(allocator: calloc);
+  final targetPtr = target.toNativeUtf8(allocator: calloc);
+  try {
+    return trim(sourcePtr, targetPtr, startFrame, endFrame, format, option);
+  } finally {
+    calloc.free(sourcePtr);
+    calloc.free(targetPtr);
+  }
+}
+
+NativeAudioInfo? audioInfoWithLibrary(String libraryPath, String path) {
+  final library = DynamicLibrary.open(libraryPath);
+  final read = library.lookupFunction<_AudioInfoNative, _AudioInfoDart>('rv_audio_get_info');
+  final pathPtr = path.toNativeUtf8(allocator: calloc);
+  final info = calloc<RvAudioInfo>();
+  try {
+    if (read(pathPtr, info) != EngineResult.ok) {
+      return null;
+    }
+    final ref = info.ref;
+    return NativeAudioInfo(
+      sampleRate: ref.sampleRate,
+      channels: ref.channels,
+      lengthFrames: ref.lengthFrames,
+      container: AudioContainer.fromCode(ref.container),
+    );
+  } finally {
+    calloc.free(pathPtr);
+    calloc.free(info);
+  }
+}
+
+WaveformPeaks? audioPeaksWithLibrary(String libraryPath, String path, int buckets) {
+  if (buckets <= 0) {
+    return null;
+  }
+  final library = DynamicLibrary.open(libraryPath);
+  final read = library.lookupFunction<_AudioPeaksNative, _AudioPeaksDart>('rv_audio_get_peaks');
+  final pathPtr = path.toNativeUtf8(allocator: calloc);
+  final low = calloc<Float>(buckets);
+  final high = calloc<Float>(buckets);
+  try {
+    if (read(pathPtr, buckets, low, high) != EngineResult.ok) {
+      return null;
+    }
+    return WaveformPeaks(Float32List.fromList(low.asTypedList(buckets)), Float32List.fromList(high.asTypedList(buckets)));
+  } finally {
+    calloc.free(pathPtr);
+    calloc.free(low);
+    calloc.free(high);
+  }
+}
 
 int exportAudioWithLibrary(String libraryPath, String source, String target, int format, int option) {
   final library = DynamicLibrary.open(libraryPath);
@@ -388,7 +654,21 @@ final class _EngineBindings {
         playerGetStatus =
             library.lookupFunction<_PlayerStatusNative, _PlayerStatusDart>('rv_engine_player_get_status'),
         processOffline =
-            library.lookupFunction<_ProcessOfflineNative, _ProcessOfflineDart>('rv_engine_process_offline');
+            library.lookupFunction<_ProcessOfflineNative, _ProcessOfflineDart>('rv_engine_process_offline'),
+        transcriberAvailable = library.lookupFunction<_VoidIntNative, _VoidIntDart>('rv_transcriber_available'),
+        loadModel = library.lookupFunction<_LoadModelNative, _LoadModelDart>('rv_engine_transcriber_load_model'),
+        unloadModel =
+            library.lookupFunction<_EngineIntNative, _EngineIntDart>('rv_engine_transcriber_unload_model'),
+        setLive = library.lookupFunction<_SetLiveNative, _SetLiveDart>('rv_engine_transcriber_set_live'),
+        transcriberStatus = library.lookupFunction<_TranscriberStatusNative, _TranscriberStatusDart>(
+          'rv_engine_transcriber_get_status',
+          isLeaf: true,
+        ),
+        segment = library.lookupFunction<_SegmentNative, _SegmentDart>('rv_engine_transcriber_get_segment'),
+        transcribeFile =
+            library.lookupFunction<_TranscribeFileNative, _TranscribeFileDart>('rv_engine_transcribe_file'),
+        cancelTranscription =
+            library.lookupFunction<_EngineIntNative, _EngineIntDart>('rv_engine_transcriber_cancel');
 
   final DynamicLibrary library;
   final _AbiVersionDart abiVersion;
@@ -417,6 +697,14 @@ final class _EngineBindings {
   final _EngineIntDart playerClose;
   final _PlayerStatusDart playerGetStatus;
   final _ProcessOfflineDart processOffline;
+  final _VoidIntDart transcriberAvailable;
+  final _LoadModelDart loadModel;
+  final _EngineIntDart unloadModel;
+  final _SetLiveDart setLive;
+  final _TranscriberStatusDart transcriberStatus;
+  final _SegmentDart segment;
+  final _TranscribeFileDart transcribeFile;
+  final _EngineIntDart cancelTranscription;
 }
 
 class EngineLoadException implements Exception {
@@ -433,7 +721,10 @@ final class NativeAudioEngine implements AudioEngineApi, Finalizable {
       : _snapshot = calloc<RvSnapshot>(),
         _playerStatus = calloc<RvPlayerStatus>(),
         _waveform = calloc<Float>(kWaveformReadCapacity),
-        _text = calloc<Uint8>(_textCapacity) {
+        _text = calloc<Uint8>(_textCapacity),
+        _transcriberStatus = calloc<RvTranscriberStatus>(),
+        _segment = calloc<RvTranscriptSegment>(),
+        _segmentText = calloc<Uint8>(_segmentTextCapacity) {
     _finalizer = NativeFinalizer(_bindings.destroyPointer.cast());
     _finalizer.attach(this, _handle.cast(), detach: this);
   }
@@ -460,6 +751,7 @@ final class NativeAudioEngine implements AudioEngineApi, Finalizable {
   }
 
   static const int _textCapacity = 512;
+  static const int _segmentTextCapacity = 4096;
 
   final _EngineBindings _bindings;
   final Pointer<RvEngine> _handle;
@@ -467,6 +759,9 @@ final class NativeAudioEngine implements AudioEngineApi, Finalizable {
   final Pointer<RvPlayerStatus> _playerStatus;
   final Pointer<Float> _waveform;
   final Pointer<Uint8> _text;
+  final Pointer<RvTranscriberStatus> _transcriberStatus;
+  final Pointer<RvTranscriptSegment> _segment;
+  final Pointer<Uint8> _segmentText;
   late final NativeFinalizer _finalizer;
   late final String _libraryPath;
   bool _disposed = false;
@@ -525,11 +820,11 @@ final class NativeAudioEngine implements AudioEngineApi, Finalizable {
   }
 
   @override
-  int startRecording(String path, {SampleFormat format = SampleFormat.pcm16}) {
+  int startRecording(String path, {AudioFormat format = AudioFormat.wav16, int option = 0}) {
     _ensureAlive();
     final nativePath = path.toNativeUtf8(allocator: calloc);
     try {
-      return _bindings.startRecording(_handle, nativePath, format.code);
+      return _bindings.startRecording(_handle, nativePath, format.code, option);
     } finally {
       calloc.free(nativePath);
     }
@@ -657,6 +952,113 @@ final class NativeAudioEngine implements AudioEngineApi, Finalizable {
     );
   }
 
+  @override
+  bool get transcriptionAvailable {
+    _ensureAlive();
+    return _bindings.transcriberAvailable() != 0;
+  }
+
+  @override
+  int loadTranscriptionModel(String path, {int threads = 0}) {
+    _ensureAlive();
+    final nativePath = path.toNativeUtf8(allocator: calloc);
+    try {
+      return _bindings.loadModel(_handle, nativePath, threads);
+    } finally {
+      calloc.free(nativePath);
+    }
+  }
+
+  @override
+  int unloadTranscriptionModel() {
+    _ensureAlive();
+    return _bindings.unloadModel(_handle);
+  }
+
+  @override
+  int setLiveTranscription({required bool enabled, required String language}) {
+    _ensureAlive();
+    final nativeLanguage = language.toNativeUtf8(allocator: calloc);
+    try {
+      return _bindings.setLive(_handle, enabled ? 1 : 0, nativeLanguage);
+    } finally {
+      calloc.free(nativeLanguage);
+    }
+  }
+
+  @override
+  TranscriberStatus transcriberStatus() {
+    _ensureAlive();
+    if (_bindings.transcriberStatus(_handle, _transcriberStatus) != EngineResult.ok) {
+      return TranscriberStatus.none;
+    }
+    final s = _transcriberStatus.ref;
+    return TranscriberStatus(
+      modelState: ModelState.fromCode(s.modelState),
+      modelError: s.modelError,
+      sessionActive: s.sessionActive != 0,
+      inputOpen: s.inputOpen != 0,
+      live: s.live != 0,
+      segmentCount: s.segmentCount,
+      lastError: s.lastError,
+      pending: Duration(milliseconds: s.pendingMs),
+      processed: Duration(milliseconds: s.processedMs),
+      dropped: Duration(milliseconds: s.droppedMs),
+      realtimeFactor: s.realtimeFactor,
+    );
+  }
+
+  @override
+  List<TranscriptPiece> readTranscript({int from = 0}) {
+    _ensureAlive();
+    final pieces = <TranscriptPiece>[];
+    for (var index = from < 0 ? 0 : from;; index++) {
+      if (_bindings.segment(_handle, index, _segment, _segmentText.cast(), _segmentTextCapacity) != EngineResult.ok) {
+        break;
+      }
+      final length = _segment.ref.textLength;
+      String text;
+      if (length < _segmentTextCapacity) {
+        text = _segmentText.cast<Utf8>().toDartString();
+      } else {
+        final buffer = calloc<Uint8>(length + 1);
+        try {
+          _bindings.segment(_handle, index, _segment, buffer.cast(), length + 1);
+          text = buffer.cast<Utf8>().toDartString();
+        } finally {
+          calloc.free(buffer);
+        }
+      }
+      pieces.add(
+        TranscriptPiece(
+          start: Duration(milliseconds: _segment.ref.startMs),
+          end: Duration(milliseconds: _segment.ref.endMs),
+          text: text,
+        ),
+      );
+    }
+    return pieces;
+  }
+
+  @override
+  int transcribeFile(String path, {required String language}) {
+    _ensureAlive();
+    final nativePath = path.toNativeUtf8(allocator: calloc);
+    final nativeLanguage = language.toNativeUtf8(allocator: calloc);
+    try {
+      return _bindings.transcribeFile(_handle, nativePath, nativeLanguage);
+    } finally {
+      calloc.free(nativePath);
+      calloc.free(nativeLanguage);
+    }
+  }
+
+  @override
+  int cancelTranscription() {
+    _ensureAlive();
+    return _bindings.cancelTranscription(_handle);
+  }
+
   int processOffline(Float32List interleaved, {required int channels, required int sampleRate, bool reset = false}) {
     _ensureAlive();
     if (channels <= 0 || interleaved.length % channels != 0) {
@@ -693,5 +1095,8 @@ final class NativeAudioEngine implements AudioEngineApi, Finalizable {
     calloc.free(_playerStatus);
     calloc.free(_waveform);
     calloc.free(_text);
+    calloc.free(_transcriberStatus);
+    calloc.free(_segment);
+    calloc.free(_segmentText);
   }
 }

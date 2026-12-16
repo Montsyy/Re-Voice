@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define RV_ABI_VERSION 2
+#define RV_ABI_VERSION 3
 
 #define RV_OK 0
 #define RV_ERROR_INVALID_ARGUMENT (-1)
@@ -31,6 +31,8 @@ extern "C" {
 #define RV_ERROR_FILE_LIMIT (-7)
 #define RV_ERROR_OUT_OF_MEMORY (-8)
 #define RV_ERROR_FILE_READ (-9)
+#define RV_ERROR_UNSUPPORTED (-10)
+#define RV_ERROR_TRANSCRIBE (-11)
 #define RV_ERROR_UNKNOWN (-100)
 
 #define RV_STATE_IDLE 0
@@ -38,15 +40,31 @@ extern "C" {
 #define RV_STATE_RECORDING 2
 #define RV_STATE_PAUSED 3
 
-#define RV_SAMPLE_FORMAT_S16 0
-#define RV_SAMPLE_FORMAT_S24 1
-#define RV_SAMPLE_FORMAT_F32 2
+#define RV_FORMAT_WAV_S16 0
+#define RV_FORMAT_WAV_S24 1
+#define RV_FORMAT_WAV_F32 2
+#define RV_FORMAT_FLAC 3
+#define RV_FORMAT_OPUS 4
 
-#define RV_EXPORT_WAV_S16 0
-#define RV_EXPORT_WAV_S24 1
-#define RV_EXPORT_WAV_F32 2
-#define RV_EXPORT_FLAC 3
-#define RV_EXPORT_OPUS 4
+#define RV_SAMPLE_FORMAT_S16 RV_FORMAT_WAV_S16
+#define RV_SAMPLE_FORMAT_S24 RV_FORMAT_WAV_S24
+#define RV_SAMPLE_FORMAT_F32 RV_FORMAT_WAV_F32
+
+#define RV_EXPORT_WAV_S16 RV_FORMAT_WAV_S16
+#define RV_EXPORT_WAV_S24 RV_FORMAT_WAV_S24
+#define RV_EXPORT_WAV_F32 RV_FORMAT_WAV_F32
+#define RV_EXPORT_FLAC RV_FORMAT_FLAC
+#define RV_EXPORT_OPUS RV_FORMAT_OPUS
+
+#define RV_MODEL_NONE 0
+#define RV_MODEL_LOADING 1
+#define RV_MODEL_READY 2
+#define RV_MODEL_FAILED 3
+
+#define RV_CONTAINER_OTHER 0
+#define RV_CONTAINER_WAV 1
+#define RV_CONTAINER_FLAC 2
+#define RV_CONTAINER_OPUS 3
 
 #define RV_ENGINE_FLAG_NULL_BACKEND 1u
 
@@ -67,7 +85,11 @@ extern "C" {
 #define RV_PARAM_COMP_ATTACK_MS 10
 #define RV_PARAM_COMP_RELEASE_MS 11
 #define RV_PARAM_COMP_MAKEUP_DB 12
-#define RV_PARAM_COUNT 13
+#define RV_PARAM_HPF_ENABLED 13
+#define RV_PARAM_HPF_CUTOFF_HZ 14
+#define RV_PARAM_NS_ENABLED 15
+#define RV_PARAM_NS_AMOUNT 16
+#define RV_PARAM_COUNT 17
 
 #define RV_PLAYER_CLOSED 0
 #define RV_PLAYER_PAUSED 1
@@ -95,6 +117,37 @@ typedef struct rv_snapshot {
   int32_t reserved;
 } rv_snapshot;
 
+typedef struct rv_audio_info {
+  uint32_t sample_rate;
+  uint32_t channels;
+  uint64_t length_frames;
+  int32_t container;
+  int32_t reserved;
+} rv_audio_info;
+
+typedef struct rv_transcriber_status {
+  int32_t model_state;
+  int32_t model_error;
+  int32_t session_active;
+  int32_t input_open;
+  int32_t live;
+  int32_t segment_count;
+  int32_t last_error;
+  int32_t reserved;
+  uint64_t pending_ms;
+  uint64_t processed_ms;
+  uint64_t dropped_ms;
+  float realtime_factor;
+  float reserved_f;
+} rv_transcriber_status;
+
+typedef struct rv_transcript_segment {
+  int64_t start_ms;
+  int64_t end_ms;
+  int32_t text_length;
+  int32_t reserved;
+} rv_transcript_segment;
+
 typedef struct rv_player_status {
   int32_t state;
   int32_t last_error;
@@ -118,7 +171,7 @@ RV_API int32_t rv_engine_device_is_default(rv_engine* engine, int32_t index);
 RV_API int32_t rv_engine_start(rv_engine* engine, int32_t device_index, uint32_t sample_rate, uint32_t channels);
 RV_API int32_t rv_engine_stop(rv_engine* engine);
 
-RV_API int32_t rv_engine_start_recording(rv_engine* engine, const char* path_utf8, int32_t sample_format);
+RV_API int32_t rv_engine_start_recording(rv_engine* engine, const char* path_utf8, int32_t format, int32_t option);
 RV_API int32_t rv_engine_set_recording_paused(rv_engine* engine, int32_t paused);
 RV_API int32_t rv_engine_stop_recording(rv_engine* engine);
 
@@ -140,6 +193,20 @@ RV_API int32_t rv_engine_process_offline(rv_engine* engine, float* interleaved, 
                                          uint32_t sample_rate, int32_t reset_state);
 
 RV_API int32_t rv_export_audio(const char* source_utf8, const char* target_utf8, int32_t format, int32_t option);
+RV_API int32_t rv_trim_audio(const char* source_utf8, const char* target_utf8, uint64_t start_frame, uint64_t end_frame,
+                             int32_t format, int32_t option);
+RV_API int32_t rv_audio_get_info(const char* path_utf8, rv_audio_info* out_info);
+
+RV_API int32_t rv_transcriber_available(void);
+RV_API int32_t rv_engine_transcriber_load_model(rv_engine* engine, const char* model_path_utf8, int32_t threads);
+RV_API int32_t rv_engine_transcriber_unload_model(rv_engine* engine);
+RV_API int32_t rv_engine_transcriber_set_live(rv_engine* engine, int32_t enabled, const char* language);
+RV_API int32_t rv_engine_transcriber_get_status(rv_engine* engine, rv_transcriber_status* out_status);
+RV_API int32_t rv_engine_transcriber_get_segment(rv_engine* engine, int32_t index, rv_transcript_segment* out_segment,
+                                                 char* text_buffer, int32_t buffer_size);
+RV_API int32_t rv_engine_transcribe_file(rv_engine* engine, const char* path_utf8, const char* language);
+RV_API int32_t rv_engine_transcriber_cancel(rv_engine* engine);
+RV_API int32_t rv_audio_get_peaks(const char* path_utf8, int32_t buckets, float* out_min, float* out_max);
 
 #ifdef __cplusplus
 }

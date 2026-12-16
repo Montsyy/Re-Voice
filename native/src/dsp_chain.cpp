@@ -22,13 +22,18 @@ constexpr std::array<ParamSpec, RV_PARAM_COUNT> makeParamSpecs() {
   specs[RV_PARAM_COMP_ATTACK_MS] = {1.0f, 100.0f, 10.0f};
   specs[RV_PARAM_COMP_RELEASE_MS] = {10.0f, 1000.0f, 120.0f};
   specs[RV_PARAM_COMP_MAKEUP_DB] = {0.0f, 24.0f, 0.0f};
+  specs[RV_PARAM_HPF_ENABLED] = {0.0f, 1.0f, 0.0f};
+  specs[RV_PARAM_HPF_CUTOFF_HZ] = {40.0f, 250.0f, 100.0f};
+  specs[RV_PARAM_NS_ENABLED] = {0.0f, 1.0f, 0.0f};
+  specs[RV_PARAM_NS_AMOUNT] = {0.0f, 100.0f, 100.0f};
   return specs;
 }
 
 constexpr std::array<ParamSpec, RV_PARAM_COUNT> kParamSpecs = makeParamSpecs();
 
 bool isFlagParam(int id) {
-  return id == RV_PARAM_GAIN_ENABLED || id == RV_PARAM_GATE_ENABLED || id == RV_PARAM_COMP_ENABLED;
+  return id == RV_PARAM_GAIN_ENABLED || id == RV_PARAM_GATE_ENABLED || id == RV_PARAM_COMP_ENABLED ||
+         id == RV_PARAM_HPF_ENABLED || id == RV_PARAM_NS_ENABLED;
 }
 
 }
@@ -116,7 +121,9 @@ DspChain::DspChain() {
 void DspChain::prepare(float sample_rate, int channels) {
   sample_rate_ = sample_rate;
   channels_ = std::clamp(channels, 1, RV_MAX_CHANNELS);
+  high_pass_.prepare(sample_rate_, channels_);
   gain_.prepare(sample_rate_, channels_);
+  noise_suppressor_.prepare(sample_rate_, channels_);
   gate_.prepare(sample_rate_, channels_);
   compressor_.prepare(sample_rate_, channels_);
   input_meter_.prepare(sample_rate_);
@@ -125,7 +132,9 @@ void DspChain::prepare(float sample_rate, int channels) {
 }
 
 void DspChain::reset() {
+  high_pass_.reset();
   gain_.reset();
+  noise_suppressor_.reset();
   gate_.reset();
   compressor_.reset();
   input_meter_.reset();
@@ -136,6 +145,7 @@ void DspChain::reset() {
   output_rms_db_.store(kSilenceDb, std::memory_order_relaxed);
   gate_gain_db_.store(gate_.appliedGainDb(), std::memory_order_relaxed);
   compressor_reduction_db_.store(0.0f, std::memory_order_relaxed);
+  voice_probability_.store(0.0f, std::memory_order_relaxed);
   gate_open_.store(gate_.isOpen(), std::memory_order_relaxed);
 }
 
@@ -146,6 +156,8 @@ void DspChain::prepare(float sample_rate, int channels, const ParameterBank& par
 }
 
 void DspChain::applyParameters(const ParameterBank& p) {
+  high_pass_.setParameters(p.get(RV_PARAM_HPF_ENABLED) >= 0.5f, p.get(RV_PARAM_HPF_CUTOFF_HZ));
+  noise_suppressor_.setParameters(p.get(RV_PARAM_NS_ENABLED) >= 0.5f, p.get(RV_PARAM_NS_AMOUNT));
   gain_.setEnabled(p.get(RV_PARAM_GAIN_ENABLED) >= 0.5f);
   gain_.setGainDb(p.get(RV_PARAM_GAIN_DB));
   gate_.setParameters(p.get(RV_PARAM_GATE_ENABLED) >= 0.5f, p.get(RV_PARAM_GATE_THRESHOLD_DB),
@@ -162,7 +174,9 @@ void DspChain::process(float* interleaved, int frames, const ParameterBank& para
   ScopedNoDenormals no_denormals;
   applyParameters(params);
   input_meter_.process(interleaved, frames, channels_);
+  high_pass_.process(interleaved, frames);
   gain_.process(interleaved, frames);
+  noise_suppressor_.process(interleaved, frames);
   gate_.process(interleaved, frames);
   compressor_.process(interleaved, frames);
   const bool clipped = output_meter_.process(interleaved, frames, channels_);
@@ -176,6 +190,8 @@ void DspChain::publishMeters(bool clipped) {
   output_rms_db_.store(output_meter_.rmsDb(), std::memory_order_relaxed);
   gate_gain_db_.store(gate_.appliedGainDb(), std::memory_order_relaxed);
   compressor_reduction_db_.store(compressor_.appliedReductionDb(), std::memory_order_relaxed);
+  voice_probability_.store(noise_suppressor_.bypassMix() > 0.0f ? noise_suppressor_.voiceProbability() : 0.0f,
+                           std::memory_order_relaxed);
   gate_open_.store(gate_.isOpen(), std::memory_order_relaxed);
   if (clipped) {
     clipped_.store(true, std::memory_order_relaxed);
@@ -190,6 +206,7 @@ MeterSnapshot DspChain::meters() const {
   m.output_rms_db = output_rms_db_.load(std::memory_order_relaxed);
   m.gate_gain_db = gate_gain_db_.load(std::memory_order_relaxed);
   m.compressor_reduction_db = compressor_reduction_db_.load(std::memory_order_relaxed);
+  m.voice_probability = voice_probability_.load(std::memory_order_relaxed);
   m.gate_open = gate_open_.load(std::memory_order_relaxed);
   m.clipped = clipped_.load(std::memory_order_relaxed);
   return m;

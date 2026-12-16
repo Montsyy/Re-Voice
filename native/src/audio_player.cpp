@@ -136,7 +136,6 @@ int32_t AudioPlayer::open(const std::string& utf8_path) {
     return RV_ERROR_INVALID_ARGUMENT;
   }
   ma_decoder_config decoder_config = ma_decoder_config_init(ma_format_f32, 0, 0);
-  decoder_config.encodingFormat = ma_encoding_format_wav;
   if (initDecoderUtf8(utf8_path, &decoder_config, &decoder_) != MA_SUCCESS) {
     return RV_ERROR_FILE_OPEN;
   }

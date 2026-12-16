@@ -7,35 +7,12 @@ import '../ffi/audio_bindings.dart';
 import 'engine_messages.dart';
 import 'recordings_repository.dart';
 
-enum ExportFormat {
-  wav16(0, 'wav', 'WAV 16-bit', 'audio/wav', 'Tanpa kompresi, didukung semua aplikasi.'),
-  wav24(1, 'wav', 'WAV 24-bit', 'audio/wav', 'Tanpa kompresi, resolusi lebih tinggi untuk editing.'),
-  wavFloat(2, 'wav', 'WAV 32-bit float', 'audio/wav', 'Tanpa kompresi, format kerja DAW.'),
-  flac(3, 'flac', 'FLAC', 'audio/flac', 'Lossless, sekitar setengah ukuran WAV.'),
-  opus(4, 'opus', 'Opus', 'audio/ogg', 'Lossy, file sangat kecil, ideal untuk suara dan dibagikan.');
-
-  const ExportFormat(this.code, this.extension, this.label, this.mimeType, this.description);
-
-  final int code;
-  final String extension;
-  final String label;
-  final String mimeType;
-  final String description;
-
-  bool get isWav => extension == 'wav';
-
-  static ExportFormat? matchingWav(WavInfo info) => switch ((info.formatTag, info.bitsPerSample)) {
-        (1, 16) => ExportFormat.wav16,
-        (1, 24) => ExportFormat.wav24,
-        (3, 32) => ExportFormat.wavFloat,
-        _ => null,
-      };
-}
+typedef ExportFormat = AudioFormat;
 
 class ExportOptions {
   const ExportOptions({this.format = ExportFormat.wav16, this.opusBitrateKbps = 96});
 
-  static const List<int> opusBitrates = [64, 96, 128, 192];
+  static const List<int> opusBitrates = [32, 64, 96, 128, 192];
 
   final ExportFormat format;
   final int opusBitrateKbps;
@@ -46,17 +23,22 @@ class ExportOptions {
       );
 
   int? estimateBytes(RecordingInfo item) {
-    final wav = item.wav;
-    if (wav == null) {
+    final audio = item.audio;
+    final duration = audio?.duration;
+    if (audio == null || duration == null) {
       return null;
     }
-    final seconds = wav.duration.inMicroseconds / Duration.microsecondsPerSecond;
-    final samples = wav.frames * wav.channels;
+    if (audio.format == format && !(format == ExportFormat.opus)) {
+      return item.sizeBytes;
+    }
+    final seconds = duration.inMicroseconds / Duration.microsecondsPerSecond;
+    final rate = audio.displaySampleRate;
+    final samples = (seconds * rate).round() * audio.channels;
     return switch (format) {
       ExportFormat.wav16 => 44 + samples * 2,
       ExportFormat.wav24 => 44 + samples * 3,
       ExportFormat.wavFloat => 58 + samples * 4,
-      ExportFormat.flac => (samples * (wav.bitsPerSample > 16 ? 3 : 2) * 0.55).round(),
+      ExportFormat.flac => (samples * (audio.bitsPerSample > 16 ? 3 : 2) * 0.55).round(),
       ExportFormat.opus => (seconds * opusBitrateKbps * 1000 / 8).round() + 1024,
     };
   }
@@ -80,6 +62,16 @@ class ExportException implements Exception {
 
 abstract interface class AudioConverter {
   Future<int> convert({required String source, required String target, required int formatCode, required int option});
+  Future<int> trim({
+    required String source,
+    required String target,
+    required int startFrame,
+    required int endFrame,
+    required int formatCode,
+    required int option,
+  });
+  Future<NativeAudioInfo?> info(String path);
+  Future<WaveformPeaks?> peaks(String path, int buckets);
 }
 
 class NativeAudioConverter implements AudioConverter {
@@ -92,7 +84,40 @@ class NativeAudioConverter implements AudioConverter {
     final library = libraryPath;
     return Isolate.run(() => exportAudioWithLibrary(library, source, target, formatCode, option));
   }
+
+  @override
+  Future<int> trim({
+    required String source,
+    required String target,
+    required int startFrame,
+    required int endFrame,
+    required int formatCode,
+    required int option,
+  }) {
+    final library = libraryPath;
+    return Isolate.run(
+      () => trimAudioWithLibrary(library, source, target, startFrame, endFrame, formatCode, option),
+    );
+  }
+
+  @override
+  Future<NativeAudioInfo?> info(String path) {
+    final library = libraryPath;
+    return Isolate.run(() => audioInfoWithLibrary(library, path));
+  }
+
+  @override
+  Future<WaveformPeaks?> peaks(String path, int buckets) {
+    final library = libraryPath;
+    return Isolate.run(() => audioPeaksWithLibrary(library, path, buckets));
+  }
 }
+
+int defaultOptionFor(ExportFormat format, {AudioInfo? source, int opusBitrateKbps = 64}) => switch (format) {
+      ExportFormat.flac => source != null && source.bitsPerSample > 16 && source.container != AudioContainer.opus ? 24 : 16,
+      ExportFormat.opus => opusBitrateKbps,
+      _ => 0,
+    };
 
 class AudioExporter {
   const AudioExporter(this._converter);
@@ -104,8 +129,11 @@ class AudioExporter {
   static String targetName(RecordingInfo item, ExportFormat format) => '${item.name}.${format.extension}';
 
   bool needsConversion(RecordingInfo item, ExportOptions options) {
-    final wav = item.wav;
-    return wav == null || ExportFormat.matchingWav(wav) != options.format;
+    final format = item.format;
+    if (format == null || format != options.format) {
+      return true;
+    }
+    return false;
   }
 
   Future<void> exportTo(RecordingInfo item, ExportOptions options, String target) async {
@@ -123,12 +151,7 @@ class AudioExporter {
     if (converter == null) {
       throw const ExportException('Konversi format tidak tersedia.');
     }
-    final wav = item.wav;
-    final option = switch (options.format) {
-      ExportFormat.flac => wav != null && wav.bitsPerSample > 16 ? 24 : 16,
-      ExportFormat.opus => options.opusBitrateKbps,
-      _ => 0,
-    };
+    final option = defaultOptionFor(options.format, source: item.audio, opusBitrateKbps: options.opusBitrateKbps);
     final result = await converter.convert(
       source: item.path,
       target: target,

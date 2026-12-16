@@ -123,7 +123,8 @@ void main() {
     expect(await h.controller.startRecording(), isTrue);
     final path = h.engine.recordingPath!;
     expect(p.basename(path), 'Rekaman_2026-12-15_10-30-00.wav');
-    expect(h.engine.lastFormat, SampleFormat.pcm16);
+    expect(h.engine.lastFormat, AudioFormat.wav16);
+    expect(h.engine.lastOption, 0);
     expect(h.controller.isRecording, isTrue);
     expect(h.controller.activeRecordingPath, path);
     expect(h.platform.serviceLog, ['start:${p.basename(path)}']);
@@ -311,17 +312,42 @@ void main() {
     expect(h.platform.serviceLog.where((e) => e.startsWith('start:')), hasLength(1));
   });
 
-  test('format sampel dipakai saat merekam tanpa me-restart input', () async {
+  test('format file dipakai saat merekam tanpa me-restart input', () async {
     h = Harness();
     await h.controller.initialize();
     final starts = h.engine.startCalls;
     await h.controller.updateRecordingSettings(
-      h.controller.recordingSettings.copyWith(sampleFormat: SampleFormat.pcm24),
+      h.controller.recordingSettings.copyWith(format: AudioFormat.wav24),
     );
     expect(h.engine.startCalls, starts);
-    expect(h.store.recording!.sampleFormat, SampleFormat.pcm24);
+    expect(h.store.recording!.format, AudioFormat.wav24);
     await h.controller.startRecording();
-    expect(h.engine.lastFormat, SampleFormat.pcm24);
+    expect(h.engine.lastFormat, AudioFormat.wav24);
+  });
+
+  test('rekaman Opus memakai ekstensi .opus dan bitrate pilihan', () async {
+    h = Harness();
+    await h.controller.initialize();
+    await h.controller.updateRecordingSettings(
+      h.controller.recordingSettings.copyWith(format: AudioFormat.opus, opusBitrateKbps: 24),
+    );
+    expect(await h.controller.startRecording(), isTrue);
+    expect(p.extension(h.engine.recordingPath!), '.opus');
+    expect(h.engine.lastFormat, AudioFormat.opus);
+    expect(h.engine.lastOption, 24);
+    h.engine.advance(const Duration(seconds: 1));
+    final info = await h.controller.stopRecording();
+    expect(info, isNotNull);
+    expect(p.extension(info!.path), '.opus');
+  });
+
+  test('rekaman FLAC memakai ekstensi .flac', () async {
+    h = Harness();
+    await h.controller.initialize();
+    await h.controller.updateRecordingSettings(h.controller.recordingSettings.copyWith(format: AudioFormat.flac));
+    expect(await h.controller.startRecording(), isTrue);
+    expect(p.extension(h.engine.recordingPath!), '.flac');
+    expect(h.engine.lastOption, 16);
   });
 
   test('poll memperbarui meter, waveform, dan klipping', () async {
