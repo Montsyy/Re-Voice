@@ -27,7 +27,14 @@ class RecordingSettings {
     this.format = AudioFormat.wav16,
     this.opusBitrateKbps = 32,
     this.deviceName,
+    this.monitorGainDb = 0,
   });
+
+  static const double minMonitorGainDb = -30;
+  static const double maxMonitorGainDb = 6;
+
+  static double clampMonitorGain(double value) =>
+      value.isFinite ? value.clamp(minMonitorGainDb, maxMonitorGainDb).toDouble() : 0;
 
   static const List<int> supportedSampleRates = [44100, 48000];
   static const List<int> supportedChannels = [1, 2];
@@ -38,6 +45,7 @@ class RecordingSettings {
   final AudioFormat format;
   final int opusBitrateKbps;
   final String? deviceName;
+  final double monitorGainDb;
 
   static RecordingSettings? fromJson(Object? json) {
     if (json is! Map) {
@@ -47,12 +55,14 @@ class RecordingSettings {
     final channels = json['channels'];
     final device = json['deviceName'];
     final bitrate = json['opusBitrateKbps'];
+    final monitor = json['monitorGainDb'];
     return RecordingSettings(
       sampleRate: rate is int && supportedSampleRates.contains(rate) ? rate : 48000,
       channels: channels is int && supportedChannels.contains(channels) ? channels : 1,
       format: _formatFromJson(json['format'], json['sampleFormat']),
       opusBitrateKbps: bitrate is int && opusBitrates.contains(bitrate) ? bitrate : 32,
       deviceName: device is String && device.isNotEmpty ? device : null,
+      monitorGainDb: monitor is num ? clampMonitorGain(monitor.toDouble()) : 0,
     );
   }
 
@@ -76,6 +86,16 @@ class RecordingSettings {
         format: format ?? this.format,
         opusBitrateKbps: opusBitrateKbps ?? this.opusBitrateKbps,
         deviceName: deviceName,
+        monitorGainDb: monitorGainDb,
+      );
+
+  RecordingSettings withMonitorGain(double gainDb) => RecordingSettings(
+        sampleRate: sampleRate,
+        channels: channels,
+        format: format,
+        opusBitrateKbps: opusBitrateKbps,
+        deviceName: deviceName,
+        monitorGainDb: clampMonitorGain(gainDb),
       );
 
   RecordingSettings withDevice(String? name) => RecordingSettings(
@@ -84,6 +104,7 @@ class RecordingSettings {
         format: format,
         opusBitrateKbps: opusBitrateKbps,
         deviceName: name,
+        monitorGainDb: monitorGainDb,
       );
 
   bool sameInputAs(RecordingSettings other) =>
@@ -114,6 +135,7 @@ class RecordingSettings {
         'format': format.name,
         'opusBitrateKbps': opusBitrateKbps,
         'deviceName': deviceName,
+        'monitorGainDb': monitorGainDb,
       };
 
   String get formatLabel => format == AudioFormat.opus ? 'Opus $opusBitrateKbps kbps' : format.label;
@@ -127,8 +149,9 @@ class RecordingSettings {
       other.channels == channels &&
       other.format == format &&
       other.opusBitrateKbps == opusBitrateKbps &&
-      other.deviceName == deviceName;
+      other.deviceName == deviceName &&
+      other.monitorGainDb == monitorGainDb;
 
   @override
-  int get hashCode => Object.hash(sampleRate, channels, format, opusBitrateKbps, deviceName);
+  int get hashCode => Object.hash(sampleRate, channels, format, opusBitrateKbps, deviceName, monitorGainDb);
 }

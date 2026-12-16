@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../ffi/audio_bindings.dart';
 import '../state/effect_settings.dart';
 import '../state/meter_state.dart';
+import 'equalizer_editor.dart';
 import 'theme.dart';
 
 IconData effectIcon(EffectKind kind) => switch (kind) {
@@ -11,6 +12,7 @@ IconData effectIcon(EffectKind kind) => switch (kind) {
       EffectKind.gain => Icons.tune_rounded,
       EffectKind.noiseSuppression => Icons.noise_aware_rounded,
       EffectKind.gate => Icons.door_front_door_outlined,
+      EffectKind.equalizer => Icons.equalizer_rounded,
       EffectKind.compressor => Icons.compress_rounded,
     };
 
@@ -47,6 +49,10 @@ class EffectCard extends StatelessWidget {
           text: enabled ? 'Aktif ${settings[EngineParam.nsAmount].round()}%' : 'Bypass',
         ),
       EffectKind.gate => GateIndicator(meters: meters, enabled: enabled),
+      EffectKind.equalizer => _GainBadge(
+          key: const Key('eq-status'),
+          text: enabled ? '${kEqBands.where((band) => settings[band.gain].abs() >= 0.05).length} band aktif' : 'Bypass',
+        ),
       EffectKind.compressor => GainReductionMeter(meters: meters, enabled: enabled),
     };
     return Card(
@@ -90,18 +96,20 @@ class EffectCard extends StatelessWidget {
             AnimatedOpacity(
               duration: const Duration(milliseconds: 160),
               opacity: enabled ? 1 : 0.38,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (final param in kind.params)
-                    ParamSlider(
-                      param: param,
-                      value: settings[param],
-                      enabled: enabled,
-                      onChanged: (value) => onParamChanged(param, value),
+              child: kind == EffectKind.equalizer
+                  ? EqualizerEditor(settings: settings, enabled: enabled, onParamChanged: onParamChanged)
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final param in kind.params)
+                          ParamSlider(
+                            param: param,
+                            value: settings[param],
+                            enabled: enabled,
+                            onChanged: (value) => onParamChanged(param, value),
+                          ),
+                      ],
                     ),
-                ],
-              ),
             ),
             Align(
               alignment: Alignment.centerRight,

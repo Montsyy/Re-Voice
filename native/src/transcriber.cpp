@@ -1,6 +1,7 @@
 #include "transcriber.h"
 
 #include "audio_engine.h"
+#include "transcript_filter.h"
 
 #include <algorithm>
 #include <chrono>
@@ -15,6 +16,10 @@ constexpr std::size_t kFrameSamples = Transcriber::kRate / 50;
 constexpr std::size_t kMaxPromptChars = 200;
 constexpr float kSilenceFloorDb = -55.0f;
 constexpr float kSpeechMinDb = -50.0f;
+constexpr float kTargetPeak = 0.7f;
+constexpr float kMaxNormalizeGain = 16.0f;
+constexpr float kHallucinationConfidence = 0.75f;
+constexpr float kPromptConfidence = 0.6f;
 
 std::size_t msToSamples(uint32_t ms) {
   return static_cast<std::size_t>(ms) * Transcriber::kRate / 1000u;
@@ -93,7 +98,7 @@ bool Transcriber::hasRecognizer() const {
   return recognizer_ != nullptr;
 }
 
-bool Transcriber::begin(uint32_t input_rate, const std::string& language) {
+bool Transcriber::begin(uint32_t input_rate, const std::string& language, bool live) {
   if (input_rate == 0) {
     return false;
   }
@@ -103,6 +108,13 @@ bool Transcriber::begin(uint32_t input_rate, const std::string& language) {
   }
   session_recognizer_ = recognizer_;
   language_ = language.empty() ? std::string("auto") : language;
+  live_ = live;
+  detector_ = session_recognizer_->voiceDetector();
+  if (detector_ != nullptr) {
+    detector_->reset();
+  }
+  voice_probs_.clear();
+  last_text_key_.clear();
   input_rate_.store(input_rate, std::memory_order_relaxed);
   ring_.allocate(static_cast<std::size_t>(input_rate) * kRingSeconds);
   resampler_.prepare(static_cast<double>(input_rate), static_cast<double>(kRate), static_cast<int>(kInputBlock));
@@ -257,7 +269,30 @@ void Transcriber::drainInput() {
       pending_.insert(pending_.end(), resampled_block_.begin(), resampled_block_.begin() + produced);
     }
   }
+  updateVoiceProbabilities();
   pending_samples_.store(pending_.size(), std::memory_order_relaxed);
+}
+
+void Transcriber::updateVoiceProbabilities() {
+  if (detector_ == nullptr) {
+    return;
+  }
+  const std::size_t window = std::max<std::size_t>(1, detector_->windowSamples());
+  const std::size_t complete = pending_.size() / window;
+  const std::size_t known = voice_probs_.size();
+  if (complete <= known) {
+    return;
+  }
+  voice_probs_.resize(complete, 0.0f);
+  bool ok = false;
+  try {
+    ok = detector_->detect(pending_.data() + known * window, complete - known, voice_probs_.data() + known);
+  } catch (...) {
+    ok = false;
+  }
+  if (!ok) {
+    std::fill(voice_probs_.begin() + static_cast<std::ptrdiff_t>(known), voice_probs_.end(), 1.0f);
+  }
 }
 
 bool Transcriber::processReady(bool flush) {
@@ -266,14 +301,83 @@ bool Transcriber::processReady(bool flush) {
     if (cancel_.load(std::memory_order_acquire)) {
       return worked;
     }
-    const std::size_t cut = findCut(flush);
-    if (cut == 0) {
+    const ChunkPlan plan = planChunk(flush);
+    if (plan.recognize == 0 && plan.erase == 0) {
       return worked;
     }
-    recognizeChunk(cut);
+    if (plan.recognize > 0) {
+      recognizeChunk(plan.recognize, detector_ != nullptr);
+    }
+    erasePending(std::max(plan.erase, plan.recognize));
     worked = true;
     drainInput();
   }
+}
+
+Transcriber::ChunkPlan Transcriber::planChunk(bool flush) const {
+  if (detector_ != nullptr) {
+    return planVoiceChunk(flush);
+  }
+  const std::size_t cut = findCut(flush);
+  return ChunkPlan{cut, cut};
+}
+
+Transcriber::ChunkPlan Transcriber::planVoiceChunk(bool flush) const {
+  const ChunkPolicy& policy = live_ ? kLivePolicy : kFilePolicy;
+  const std::size_t window = std::max<std::size_t>(1, detector_->windowSamples());
+  const auto windowsFor = [window](uint32_t ms) {
+    return std::max<std::size_t>(1, (msToSamples(ms) + window - 1) / window);
+  };
+  const std::size_t total = voice_probs_.size();
+  const std::size_t pad = windowsFor(policy.pad_ms);
+  const std::size_t max_windows = std::max<std::size_t>(pad + 2, msToSamples(policy.max_chunk_ms) / window);
+  std::size_t first = total;
+  for (std::size_t i = 0; i < total; ++i) {
+    if (voice_probs_[i] >= kSpeechOn) {
+      first = i;
+      break;
+    }
+  }
+  if (first == total) {
+    if (flush) {
+      return ChunkPlan{0, pending_.size()};
+    }
+    return ChunkPlan{0, total > pad ? (total - pad) * window : 0};
+  }
+  if (first > pad) {
+    return ChunkPlan{0, (first - pad) * window};
+  }
+  std::size_t silence = 0;
+  for (std::size_t i = first; i < total; ++i) {
+    silence = voice_probs_[i] >= kSpeechOff ? 0 : silence + 1;
+    const std::size_t speech_end = i + 1 - silence;
+    const std::size_t speech = speech_end - first;
+    const std::size_t needed =
+        windowsFor(speech * window >= msToSamples(policy.long_speech_ms) ? policy.end_silence_ms : policy.short_end_silence_ms);
+    if (silence >= needed) {
+      if (speech < windowsFor(policy.min_speech_ms)) {
+        return ChunkPlan{0, speech_end * window};
+      }
+      const std::size_t end = std::min(total, speech_end + pad);
+      return ChunkPlan{end * window, end * window};
+    }
+    if (i + 1 >= max_windows) {
+      std::size_t cut = max_windows;
+      float lowest = 2.0f;
+      const std::size_t from = std::max(first + 1, max_windows * 2 / 3);
+      for (std::size_t j = max_windows - 1; j >= from; --j) {
+        if (voice_probs_[j] < lowest - 0.02f) {
+          lowest = voice_probs_[j];
+          cut = j;
+        }
+      }
+      return ChunkPlan{cut * window, cut * window};
+    }
+  }
+  if (flush) {
+    return ChunkPlan{pending_.size(), pending_.size()};
+  }
+  return ChunkPlan{};
 }
 
 std::size_t Transcriber::findCut(bool flush) const {
@@ -347,65 +451,115 @@ bool Transcriber::isSilentChunk(const float* data, std::size_t count) const {
   return loud - floor_db < 4.0f && loud < -35.0f;
 }
 
-void Transcriber::recognizeChunk(std::size_t count) {
+void Transcriber::recognizeChunk(std::size_t count, bool voiced) {
   count = std::min(count, pending_.size());
   const int64_t offset_ms = static_cast<int64_t>(pending_start_ * 1000u / kRate);
   const int64_t length_ms = static_cast<int64_t>(count * 1000u / kRate);
-  if (!isSilentChunk(pending_.data(), count) && session_recognizer_) {
-    std::vector<TranscriptSegment> found;
-    const auto started = std::chrono::steady_clock::now();
-    std::vector<float> chunk(pending_.begin(), pending_.begin() + static_cast<std::ptrdiff_t>(count));
-    const std::size_t min_samples = msToSamples(1100);
-    if (chunk.size() < min_samples) {
-      chunk.resize(min_samples, 0.0f);
-    }
-    bool ok = false;
-    try {
-      ok = session_recognizer_->recognize(chunk.data(), chunk.size(), language_, prompt_,
-                                          [this] { return cancel_.load(std::memory_order_acquire); }, found);
-    } catch (...) {
-      ok = false;
-    }
-    const auto elapsed = std::chrono::steady_clock::now() - started;
-    busy_us_.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()),
-                       std::memory_order_relaxed);
-    if (!ok && !cancel_.load(std::memory_order_acquire)) {
-      last_error_.store(RV_ERROR_TRANSCRIBE, std::memory_order_release);
-    }
-    if (ok && !cancel_.load(std::memory_order_acquire)) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      int64_t last_end = segments_.empty() ? 0 : segments_.back().end_ms;
-      for (TranscriptSegment& s : found) {
-        s.text = trimText(s.text);
-        if (s.text.empty()) {
-          continue;
-        }
-        const int64_t start = std::clamp<int64_t>(s.start_ms, 0, length_ms);
-        const int64_t end = std::clamp<int64_t>(std::max(s.end_ms, start), start, length_ms);
-        s.start_ms = std::max(offset_ms + start, last_end);
-        s.end_ms = std::max(offset_ms + end, s.start_ms);
-        last_end = s.end_ms;
-        prompt_ += (prompt_.empty() ? "" : " ") + s.text;
-        segments_.push_back(std::move(s));
-      }
-      if (prompt_.size() > kMaxPromptChars) {
-        std::size_t cut = prompt_.size() - kMaxPromptChars;
-        while (cut < prompt_.size() && (static_cast<unsigned char>(prompt_[cut]) & 0xC0u) == 0x80u) {
-          ++cut;
-        }
-        const auto space = prompt_.find(' ', cut);
-        prompt_ = prompt_.substr(space == std::string::npos ? cut : space + 1);
+  if (count == 0 || !session_recognizer_ || (!voiced && isSilentChunk(pending_.data(), count))) {
+    return;
+  }
+  std::vector<float> chunk(pending_.begin(), pending_.begin() + static_cast<std::ptrdiff_t>(count));
+  float peak = 0.0f;
+  for (const float v : chunk) {
+    peak = std::max(peak, std::fabs(v));
+  }
+  if (peak > 1.0e-6f) {
+    const float gain = std::min(kMaxNormalizeGain, kTargetPeak / peak);
+    if (gain > 1.0f) {
+      for (float& v : chunk) {
+        v *= gain;
       }
     }
+  }
+  const std::size_t min_samples = msToSamples(1100);
+  if (chunk.size() < min_samples) {
+    chunk.resize(min_samples, 0.0f);
+  }
+  RecognizeOptions options;
+  options.language = language_;
+  options.live = live_;
+  const std::string anchor = languagePrompt(language_);
+  options.prompt = anchor.empty() ? prompt_ : (prompt_.empty() ? anchor : anchor + " " + prompt_);
+  std::vector<TranscriptSegment> found;
+  const auto started = std::chrono::steady_clock::now();
+  bool ok = false;
+  try {
+    ok = session_recognizer_->recognize(chunk.data(), chunk.size(), options,
+                                        [this] { return cancel_.load(std::memory_order_acquire); }, found);
+  } catch (...) {
+    ok = false;
+  }
+  const auto elapsed = std::chrono::steady_clock::now() - started;
+  busy_us_.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()),
+                     std::memory_order_relaxed);
+  if (!ok && !cancel_.load(std::memory_order_acquire)) {
+    last_error_.store(RV_ERROR_TRANSCRIBE, std::memory_order_release);
+  }
+  if (ok && !cancel_.load(std::memory_order_acquire)) {
+    acceptSegments(found, offset_ms, length_ms);
+  }
+}
+
+void Transcriber::acceptSegments(std::vector<TranscriptSegment>& found, int64_t offset_ms, int64_t length_ms) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  int64_t last_end = segments_.empty() ? 0 : segments_.back().end_ms;
+  for (TranscriptSegment& s : found) {
+    s.text = trimText(removeForeignScript(collapseRepeats(trimText(s.text)), language_));
+    if (s.text.empty() || s.confidence < kMinConfidence || isCreditLine(s.text)) {
+      continue;
+    }
+    if (isKnownHallucination(s.text) && s.confidence < kHallucinationConfidence) {
+      continue;
+    }
+    std::string key = normalizedForCompare(s.text);
+    if (key.empty() || key == last_text_key_) {
+      continue;
+    }
+    last_text_key_ = std::move(key);
+    const int64_t start = std::clamp<int64_t>(s.start_ms, 0, length_ms);
+    const int64_t end = std::clamp<int64_t>(std::max(s.end_ms, start), start, length_ms);
+    s.start_ms = std::max(offset_ms + start, last_end);
+    s.end_ms = std::max(offset_ms + end, s.start_ms);
+    last_end = s.end_ms;
+    if (s.confidence >= kPromptConfidence) {
+      prompt_ += (prompt_.empty() ? "" : " ") + s.text;
+    }
+    segments_.push_back(std::move(s));
+  }
+  if (prompt_.size() > kMaxPromptChars) {
+    std::size_t cut = prompt_.size() - kMaxPromptChars;
+    while (cut < prompt_.size() && (static_cast<unsigned char>(prompt_[cut]) & 0xC0u) == 0x80u) {
+      ++cut;
+    }
+    const auto space = prompt_.find(' ', cut);
+    prompt_ = prompt_.substr(space == std::string::npos ? cut : space + 1);
+  }
+}
+
+void Transcriber::erasePending(std::size_t count) {
+  count = std::min(count, pending_.size());
+  if (count == 0) {
+    return;
   }
   pending_.erase(pending_.begin(), pending_.begin() + static_cast<std::ptrdiff_t>(count));
   pending_start_ += count;
   processed_samples_.fetch_add(count, std::memory_order_relaxed);
   pending_samples_.store(pending_.size(), std::memory_order_relaxed);
+  if (detector_ != nullptr) {
+    const std::size_t window = std::max<std::size_t>(1, detector_->windowSamples());
+    if (pending_.empty()) {
+      voice_probs_.clear();
+    } else {
+      const std::size_t windows = std::min(voice_probs_.size(), count / window);
+      voice_probs_.erase(voice_probs_.begin(), voice_probs_.begin() + static_cast<std::ptrdiff_t>(windows));
+    }
+  }
 }
 
 void Transcriber::endSession() {
   pending_.clear();
+  voice_probs_.clear();
+  detector_ = nullptr;
   std::lock_guard<std::mutex> lock(mutex_);
   session_recognizer_.reset();
   has_session_ = false;

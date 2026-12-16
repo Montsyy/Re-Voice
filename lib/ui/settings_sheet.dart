@@ -4,6 +4,7 @@ import '../ffi/audio_bindings.dart';
 import '../state/recording_settings.dart';
 import 'app_scope.dart';
 import 'formatters.dart';
+import 'input_monitor_card.dart';
 import 'theme.dart';
 
 Future<void> showRecordingSettingsSheet(BuildContext context) {
@@ -29,9 +30,6 @@ class RecordingSettingsSheet extends StatelessWidget {
         final theme = Theme.of(context);
         final settings = recorder.recordingSettings;
         final locked = recorder.isRecording || recorder.isBusy;
-        final names = <String>{for (final device in recorder.devices) device.name}.toList();
-        final defaults = {for (final device in recorder.devices) if (device.isDefault) device.name};
-        final selected = settings.deviceName != null && names.contains(settings.deviceName) ? settings.deviceName : null;
         return SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
           child: Column(
@@ -48,48 +46,7 @@ class RecordingSettingsSheet extends StatelessWidget {
               const SizedBox(height: 20),
               Text('Perangkat input', style: theme.textTheme.titleSmall),
               const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: InputDecorator(
-                      decoration: const InputDecoration(border: OutlineInputBorder(), isDense: true),
-                      child: DropdownButtonHideUnderline(
-                        child: DropdownButton<String?>(
-                          key: const Key('device-dropdown'),
-                          isExpanded: true,
-                          isDense: true,
-                          value: selected,
-                          onChanged: locked ? null : recorder.selectDevice,
-                          items: [
-                            const DropdownMenuItem<String?>(value: null, child: Text('Default sistem')),
-                            for (final name in names)
-                              DropdownMenuItem<String?>(
-                                value: name,
-                                child: Text(
-                                  defaults.contains(name) ? '$name (default)' : name,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton(
-                    tooltip: 'Muat ulang daftar perangkat',
-                    onPressed: locked ? null : recorder.refreshDevices,
-                    icon: const Icon(Icons.refresh_rounded),
-                  ),
-                ],
-              ),
-              if (recorder.selectedDeviceMissing) ...[
-                const SizedBox(height: 6),
-                Text(
-                  'Perangkat "${settings.deviceName}" tidak ditemukan. Memakai perangkat default sistem.',
-                  style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.tertiary),
-                ),
-              ],
+              InputDeviceSelector(recorder: recorder),
               const SizedBox(height: 20),
               Text('Sample rate', style: theme.textTheme.titleSmall),
               const SizedBox(height: 8),

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:revoice/ffi/audio_bindings.dart';
 import 'package:revoice/state/audio_export.dart';
+import 'package:revoice/state/effect_settings.dart';
 import 'package:revoice/state/recordings_repository.dart';
 
 String? findEngineLibrary() {
@@ -120,10 +121,11 @@ void main() {
       for (final param in EngineParam.values) {
         final info = engine.nativeParamInfo(param);
         expect(info, isNotNull, reason: param.name);
-        expect(info!.min, param.min, reason: param.name);
-        expect(info.max, param.max, reason: param.name);
-        expect(info.defaultValue, param.defaultValue, reason: param.name);
-        expect(engine.getParam(param), param.defaultValue, reason: param.name);
+        double f32(double value) => Float32List.fromList([value])[0];
+        expect(info!.min, f32(param.min), reason: param.name);
+        expect(info.max, f32(param.max), reason: param.name);
+        expect(info.defaultValue, f32(param.defaultValue), reason: param.name);
+        expect(engine.getParam(param), f32(param.defaultValue), reason: param.name);
       }
     });
 
@@ -148,6 +150,41 @@ void main() {
       }
       expect(engine.processOffline(samples, channels: 1, sampleRate: rate, reset: true), EngineResult.ok);
       expect(peakOf(samples, rate ~/ 2), closeTo(0.5, 0.002));
+    });
+
+    test('pemrosesan offline: EQ native cocok dengan kurva respons Dart', () {
+      final settings = EffectSettings.defaults().withValues(eqCurve(mid: 6, midFreq: 1000, midQ: 2, low: -6, lowFreq: 200));
+      for (final param in EffectKind.equalizer.params) {
+        engine.setParam(param, settings[param]);
+      }
+      engine.setParam(EngineParam.eqEnabled, 1);
+      const rate = 48000;
+      for (final hz in [100.0, 1000.0, 5000.0]) {
+        final samples = Float32List(rate);
+        for (var i = 0; i < samples.length; i++) {
+          samples[i] = 0.1 * math.sin(2 * math.pi * hz * i / rate);
+        }
+        expect(engine.processOffline(samples, channels: 1, sampleRate: rate, reset: true), EngineResult.ok);
+        final measured = 20 * math.log(peakOf(samples, rate ~/ 2) / 0.1) / math.ln10;
+        expect(measured, closeTo(eqResponseDb(settings, hz), 0.15), reason: '$hz Hz');
+      }
+    });
+
+    test('monitoring: ON/OFF lewat FFI dan perangkat platform tidak didukung di backend null', () async {
+      expect(
+        engine.startPlatformDevice(platformId: 5, sampleRate: 48000, channels: 1),
+        EngineResult.unsupported,
+      );
+      expect(engine.setMonitor(enabled: true, gainDb: -6), EngineResult.ok);
+      expect(engine.snapshot().monitorState, MonitorState.off);
+      expect(engine.start(deviceIndex: kDefaultDeviceIndex, sampleRate: 48000, channels: 1), EngineResult.ok);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      final running = engine.snapshot();
+      expect(running.monitorState, MonitorState.running);
+      expect(running.monitorLatencyMs, inInclusiveRange(10, 200));
+      expect(engine.setMonitor(enabled: false, gainDb: 0), EngineResult.ok);
+      expect(engine.snapshot().monitorState, MonitorState.off);
+      expect(engine.stop(), EngineResult.ok);
     });
 
     test('rekam dengan backend null menghasilkan WAV 16-bit yang dapat diputar', () async {

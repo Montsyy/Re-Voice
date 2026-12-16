@@ -36,6 +36,11 @@ object RevoiceHost {
         channel = MethodChannel(engine.dartExecutor.binaryMessenger, CHANNEL).also {
             it.setMethodCallHandler(::handle)
         }
+        AudioRouting.watch(app) {
+            if (dartReady) {
+                channel?.invokeMethod("audioDevicesChanged", null)
+            }
+        }
         cache.put(ENGINE_ID, engine)
         return engine
     }
@@ -105,6 +110,27 @@ object RevoiceHost {
             }
             "stopRecordingService" -> {
                 RecordingService.stop(context)
+                result.success(true)
+            }
+            "listAudioInputs" -> result.success(
+                try {
+                    AudioRouting.listInputs(context)
+                } catch (error: Exception) {
+                    emptyList<Map<String, Any>>()
+                },
+            )
+            "hasHeadphoneOutput" -> result.success(
+                try {
+                    AudioRouting.hasHeadphoneOutput(context)
+                } catch (error: Exception) {
+                    false
+                },
+            )
+            "prepareAudioInput" -> result.success(
+                AudioRouting.prepareInput(context, (call.argument<Number>("id") ?: 0).toInt()),
+            )
+            "releaseAudioInput" -> {
+                AudioRouting.release(context)
                 result.success(true)
             }
             "takePendingAction" -> {

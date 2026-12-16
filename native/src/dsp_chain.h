@@ -6,6 +6,7 @@
 #include "audio_engine.h"
 #include "compressor.h"
 #include "dsp_common.h"
+#include "equalizer.h"
 #include "gain.h"
 #include "high_pass.h"
 #include "noise_gate.h"
@@ -78,6 +79,7 @@ class DspChain {
   const NoiseSuppressor& noiseSuppressor() const { return noise_suppressor_; }
   const Gain& gain() const { return gain_; }
   const NoiseGate& gate() const { return gate_; }
+  const Equalizer& equalizer() const { return equalizer_; }
   const Compressor& compressor() const { return compressor_; }
   void resetClip();
 
@@ -94,6 +96,7 @@ class DspChain {
   Gain gain_;
   NoiseSuppressor noise_suppressor_;
   NoiseGate gate_;
+  Equalizer equalizer_;
   Compressor compressor_;
   LevelMeter input_meter_;
   LevelMeter output_meter_;

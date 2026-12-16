@@ -67,6 +67,40 @@ void main() {
     });
   });
 
+  group('Equalizer', () {
+    test('band memetakan parameter berurutan', () {
+      expect(kEqBands.length, kEqBandCount);
+      for (final band in kEqBands) {
+        expect(band.frequency.id, 18 + band.index * 3);
+        expect(band.gain.id, 19 + band.index * 3);
+        expect(band.q.id, 20 + band.index * 3);
+      }
+    });
+
+    test('kurva respons datar saat gain nol dan tepat di frekuensi tengah', () {
+      final flat = EffectSettings.defaults();
+      for (final hz in [30.0, 300.0, 3000.0, 15000.0]) {
+        expect(eqResponseDb(flat, hz), closeTo(0, 1e-9));
+      }
+      final peak = flat.withValue(EngineParam.eqMidGain, 9).withValue(EngineParam.eqMidQ, 2);
+      expect(eqResponseDb(peak, 1000), closeTo(9, 0.01));
+      expect(eqResponseDb(peak, 100), closeTo(0, 0.2));
+      final shelf = flat.withValue(EngineParam.eqLowGain, -12);
+      expect(eqResponseDb(shelf, 20), closeTo(-12, 0.3));
+      expect(eqResponseDb(shelf, 100), closeTo(-6, 0.3));
+    });
+
+    test('format dan kuantisasi frekuensi serta Q', () {
+      expect(EngineParam.eqMidFreq.formatValue(1000), '1.00 kHz');
+      expect(EngineParam.eqHighFreq.formatValue(12000), '12.0 kHz');
+      expect(EngineParam.eqLowFreq.formatValue(120), '120 Hz');
+      expect(EngineParam.eqLowQ.formatValue(0.71), '0.71');
+      expect(EngineParam.eqMidQ.quantize(1.234), 1.23);
+      expect(EngineParam.eqHighFreq.quantize(12345), 12350);
+      expect(EngineParam.eqLowGain.clamp(30), 15);
+    });
+  });
+
   group('EffectSettings', () {
     test('default sesuai spesifikasi', () {
       final settings = EffectSettings.defaults();
@@ -128,6 +162,32 @@ void main() {
       expect(podcast[EngineParam.gainDb], 9);
       expect(podcast.isEnabled(EffectKind.gate), isTrue);
       expect(podcast.isEnabled(EffectKind.compressor), isTrue);
+    });
+
+    test('preset baru tersedia dan memakai EQ', () {
+      final ids = kEffectPresets.map((p) => p.id).toSet();
+      expect(ids, containsAll(['podcast', 'vocal', 'interview', 'warm', 'clear', 'meeting', 'telephone']));
+      expect(ids.length, kEffectPresets.length);
+      for (final id in ['podcast', 'vocal', 'interview']) {
+        final applied = kEffectPresets.firstWhere((p) => p.id == id).apply(EffectSettings.defaults());
+        expect(applied.isEnabled(EffectKind.equalizer), isTrue, reason: id);
+      }
+      final podcast = kEffectPresets.firstWhere((p) => p.id == 'podcast').apply(EffectSettings.defaults());
+      expect(eqResponseDb(podcast, 300), lessThan(-1.5));
+      expect(eqResponseDb(podcast, 4000), greaterThan(2));
+      final phone = kEffectPresets.firstWhere((p) => p.id == 'telephone').apply(EffectSettings.defaults());
+      expect(eqResponseDb(phone, 1200), greaterThan(eqResponseDb(phone, 60) + 10));
+      expect(eqResponseDb(phone, 10000), lessThan(-10));
+    });
+
+    test('preset menimpa EQ sebelumnya', () {
+      final custom = EffectSettings.defaults()
+          .withEnabled(EffectKind.equalizer, true)
+          .withValue(EngineParam.eqMidGain, 12)
+          .withValue(EngineParam.eqLowQ, 1.9);
+      final vocal = kEffectPresets.firstWhere((p) => p.id == 'vocal').apply(custom);
+      expect(vocal[EngineParam.eqMidGain], 0);
+      expect(vocal[EngineParam.eqLowQ], EngineParam.eqLowQ.defaultValue);
     });
 
     test('preset netral mengembalikan semua default', () {

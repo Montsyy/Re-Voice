@@ -4,6 +4,7 @@ import '../state/platform_bridge.dart';
 import '../state/recorder_controller.dart';
 import 'app_scope.dart';
 import 'effects_panel.dart';
+import 'input_monitor_card.dart';
 import 'settings_sheet.dart';
 import 'transcript_ui.dart';
 import 'transport_controls.dart';
@@ -35,6 +36,8 @@ class RecorderPage extends StatelessWidget {
                     const SizedBox(height: 12),
                     MetersCard(recorder: recorder),
                     const SizedBox(height: 12),
+                    InputMonitorCard(recorder: recorder),
+                    const SizedBox(height: 12),
                     Card(
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
@@ -63,6 +66,8 @@ class RecorderPage extends StatelessWidget {
                   WaveformCard(recorder: recorder, height: 120),
                   const SizedBox(height: 12),
                   MetersCard(recorder: recorder),
+                  const SizedBox(height: 12),
+                  InputMonitorCard(recorder: recorder),
                   const SizedBox(height: 12),
                   LiveTranscriptCard(transcription: transcription, recorder: recorder),
                   const SizedBox(height: 16),

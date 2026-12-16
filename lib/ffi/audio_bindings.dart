@@ -4,7 +4,8 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
-const int kEngineAbiVersion = 3;
+const int kEngineAbiVersion = 4;
+const int kEqBandCount = 5;
 const int kWaveformPointsPerSecond = 100;
 const int kWaveformReadCapacity = 4096;
 const int kDefaultDeviceIndex = -1;
@@ -187,7 +188,23 @@ enum EngineParam {
   hpfEnabled(13, 0, 1, 0),
   hpfCutoffHz(14, 40, 250, 100),
   nsEnabled(15, 0, 1, 0),
-  nsAmount(16, 0, 100, 100);
+  nsAmount(16, 0, 100, 100),
+  eqEnabled(17, 0, 1, 0),
+  eqLowFreq(18, 30, 500, 100),
+  eqLowGain(19, -15, 15, 0),
+  eqLowQ(20, 0.3, 2, 0.71),
+  eqLowMidFreq(21, 60, 1000, 250),
+  eqLowMidGain(22, -15, 15, 0),
+  eqLowMidQ(23, 0.3, 8, 1),
+  eqMidFreq(24, 200, 5000, 1000),
+  eqMidGain(25, -15, 15, 0),
+  eqMidQ(26, 0.3, 8, 1),
+  eqHighMidFreq(27, 1000, 12000, 3500),
+  eqHighMidGain(28, -15, 15, 0),
+  eqHighMidQ(29, 0.3, 8, 1),
+  eqHighFreq(30, 2000, 18000, 8000),
+  eqHighGain(31, -15, 15, 0),
+  eqHighQ(32, 0.3, 2, 0.71);
 
   const EngineParam(this.id, this.min, this.max, this.defaultValue);
 
@@ -201,7 +218,12 @@ enum EngineParam {
       this == EngineParam.gateEnabled ||
       this == EngineParam.compEnabled ||
       this == EngineParam.hpfEnabled ||
-      this == EngineParam.nsEnabled;
+      this == EngineParam.nsEnabled ||
+      this == EngineParam.eqEnabled;
+
+  static EngineParam eqFrequency(int band) => values[EngineParam.eqLowFreq.index + band * 3];
+  static EngineParam eqGain(int band) => values[EngineParam.eqLowGain.index + band * 3];
+  static EngineParam eqQ(int band) => values[EngineParam.eqLowQ.index + band * 3];
 
   double clamp(double value) {
     if (value.isNaN) {
@@ -215,19 +237,57 @@ enum EngineParam {
   }
 }
 
+enum InputKind {
+  system,
+  builtIn,
+  wired,
+  usb,
+  bluetooth,
+  other;
+
+  static InputKind fromName(String? name) =>
+      values.firstWhere((kind) => kind.name == name, orElse: () => InputKind.other);
+}
+
 class InputDevice {
-  const InputDevice({required this.index, required this.name, required this.isDefault});
+  const InputDevice({
+    required this.index,
+    required this.name,
+    required this.isDefault,
+    this.platformId,
+    this.kind = InputKind.system,
+  });
 
   final int index;
   final String name;
   final bool isDefault;
+  final int? platformId;
+  final InputKind kind;
+
+  bool get isPlatform => platformId != null;
+
+  String get key => platformId != null ? '${kind.name}:$name' : name;
 
   @override
   bool operator ==(Object other) =>
-      other is InputDevice && other.index == index && other.name == name && other.isDefault == isDefault;
+      other is InputDevice &&
+      other.index == index &&
+      other.name == name &&
+      other.isDefault == isDefault &&
+      other.platformId == platformId &&
+      other.kind == kind;
 
   @override
-  int get hashCode => Object.hash(index, name, isDefault);
+  int get hashCode => Object.hash(index, name, isDefault, platformId, kind);
+}
+
+enum MonitorState {
+  off,
+  running,
+  feedback,
+  error;
+
+  static MonitorState fromCode(int code) => code >= 0 && code < values.length ? values[code] : MonitorState.off;
 }
 
 class EngineSnapshot {
@@ -247,6 +307,8 @@ class EngineSnapshot {
     required this.gateOpen,
     required this.clipped,
     required this.lastError,
+    this.monitorState = MonitorState.off,
+    this.monitorLatencyMs = 0,
   });
 
   static const EngineSnapshot idle = EngineSnapshot(
@@ -282,6 +344,8 @@ class EngineSnapshot {
   final bool gateOpen;
   final bool clipped;
   final int lastError;
+  final MonitorState monitorState;
+  final int monitorLatencyMs;
 
   Duration get recordedDuration => framesToDuration(recordedFrames, sampleRate);
 }
@@ -327,6 +391,8 @@ abstract interface class AudioEngineApi {
   String get backendName;
   List<InputDevice> refreshDevices();
   int start({required int deviceIndex, required int sampleRate, required int channels});
+  int startPlatformDevice({required int platformId, required int sampleRate, required int channels});
+  int setMonitor({required bool enabled, required double gainDb});
   int stop();
   int startRecording(String path, {AudioFormat format = AudioFormat.wav16, int option = 0});
   int setRecordingPaused(bool paused);
@@ -386,6 +452,10 @@ final class RvSnapshot extends Struct {
   external int clipped;
   @Int32()
   external int lastError;
+  @Int32()
+  external int monitorState;
+  @Int32()
+  external int monitorLatencyMs;
   @Int32()
   external int reserved;
 }
@@ -478,6 +548,8 @@ typedef _StartNative = Int32 Function(Pointer<RvEngine>, Int32, Uint32, Uint32);
 typedef _StartDart = int Function(Pointer<RvEngine>, int, int, int);
 typedef _StartRecordingNative = Int32 Function(Pointer<RvEngine>, Pointer<Utf8>, Int32, Int32);
 typedef _StartRecordingDart = int Function(Pointer<RvEngine>, Pointer<Utf8>, int, int);
+typedef _SetMonitorNative = Int32 Function(Pointer<RvEngine>, Int32, Float);
+typedef _SetMonitorDart = int Function(Pointer<RvEngine>, int, double);
 typedef _VoidIntNative = Int32 Function();
 typedef _VoidIntDart = int Function();
 typedef _LoadModelNative = Int32 Function(Pointer<RvEngine>, Pointer<Utf8>, Int32);
@@ -633,6 +705,9 @@ final class _EngineBindings {
         deviceIsDefault =
             library.lookupFunction<_DeviceDefaultNative, _DeviceDefaultDart>('rv_engine_device_is_default'),
         start = library.lookupFunction<_StartNative, _StartDart>('rv_engine_start'),
+        startPlatformDevice =
+            library.lookupFunction<_StartNative, _StartDart>('rv_engine_start_platform_device'),
+        setMonitor = library.lookupFunction<_SetMonitorNative, _SetMonitorDart>('rv_engine_set_monitor'),
         stop = library.lookupFunction<_EngineIntNative, _EngineIntDart>('rv_engine_stop'),
         startRecording =
             library.lookupFunction<_StartRecordingNative, _StartRecordingDart>('rv_engine_start_recording'),
@@ -681,6 +756,8 @@ final class _EngineBindings {
   final _DeviceNameDart deviceName;
   final _DeviceDefaultDart deviceIsDefault;
   final _StartDart start;
+  final _StartDart startPlatformDevice;
+  final _SetMonitorDart setMonitor;
   final _EngineIntDart stop;
   final _StartRecordingDart startRecording;
   final _EngineIntArgDart setRecordingPaused;
@@ -814,6 +891,19 @@ final class NativeAudioEngine implements AudioEngineApi, Finalizable {
   }
 
   @override
+  int startPlatformDevice({required int platformId, required int sampleRate, required int channels}) {
+    _ensureAlive();
+    return _bindings.startPlatformDevice(_handle, platformId, sampleRate, channels);
+  }
+
+  @override
+  int setMonitor({required bool enabled, required double gainDb}) {
+    _ensureAlive();
+    final gain = gainDb.isFinite ? gainDb.clamp(-40.0, 12.0).toDouble() : 0.0;
+    return _bindings.setMonitor(_handle, enabled ? 1 : 0, gain);
+  }
+
+  @override
   int stop() {
     _ensureAlive();
     return _bindings.stop(_handle);
@@ -877,6 +967,8 @@ final class NativeAudioEngine implements AudioEngineApi, Finalizable {
       gateOpen: s.gateOpen != 0,
       clipped: s.clipped != 0,
       lastError: s.lastError,
+      monitorState: MonitorState.fromCode(s.monitorState),
+      monitorLatencyMs: s.monitorLatencyMs,
     );
   }
 

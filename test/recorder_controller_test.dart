@@ -92,6 +92,119 @@ void main() {
     expect(h.controller.selectedDeviceMissing, isTrue);
   });
 
+  test('Android: input platform dipilih, disiapkan, dan dilepas saat input berhenti', () async {
+    h = Harness(recording: const RecordingSettings(deviceName: 'bluetooth:Bluetooth: Buds'));
+    h.platform
+      ..inputSelection = true
+      ..inputs = DefaultPlatformBridge.parseAudioInputs([
+        {'id': 11, 'kind': 'builtIn', 'name': 'Mikrofon internal'},
+        {'id': 23, 'kind': 'usb', 'name': 'Mikrofon USB: Blue Yeti'},
+        {'id': 31, 'kind': 'bluetooth', 'name': 'Bluetooth: Buds'},
+        {'id': 0, 'kind': 'usb', 'name': 'rusak'},
+        'bukan map',
+      ]);
+    await h.controller.initialize();
+    expect(h.controller.devices.map((d) => d.kind), [InputKind.builtIn, InputKind.usb, InputKind.bluetooth]);
+    expect(h.controller.devices.first.isDefault, isTrue);
+    expect(h.controller.selectedDevice?.platformId, 31);
+    expect(h.engine.lastPlatformId, 31);
+    expect(h.platform.routeLog, ['prepare:31']);
+    expect(h.controller.isInputActive, isTrue);
+    expect(h.controller.usingFallbackInput, isFalse);
+
+    await h.controller.selectDevice('usb:Mikrofon USB: Blue Yeti');
+    expect(h.engine.lastPlatformId, 23);
+    expect(h.platform.routeLog, ['prepare:31', 'prepare:23']);
+
+    await h.controller.selectDevice(null);
+    expect(h.engine.lastDeviceIndex, kDefaultDeviceIndex);
+    expect(h.platform.routeLog.last, 'release');
+  });
+
+  test('Android: perangkat platform gagal dibuka jatuh ke mikrofon default dengan peringatan', () async {
+    h = Harness(recording: const RecordingSettings(deviceName: 'usb:Mikrofon USB'));
+    h.platform
+      ..inputSelection = true
+      ..inputs = DefaultPlatformBridge.parseAudioInputs([
+        {'id': 23, 'kind': 'usb', 'name': 'Mikrofon USB'},
+      ]);
+    h.engine.startPlatformResult = EngineResult.unsupported;
+    await h.controller.initialize();
+    await settle();
+    expect(h.controller.isInputActive, isTrue);
+    expect(h.controller.usingFallbackInput, isTrue);
+    expect(h.engine.lastDeviceIndex, kDefaultDeviceIndex);
+    expect(h.events.map((e) => e.kind), contains(RecorderEventKind.warning));
+  });
+
+  test('monitoring: nyala, volume tersimpan, dan bertahan setelah input dimulai ulang', () async {
+    h = Harness();
+    h.platform.headphones = true;
+    await h.controller.initialize();
+    expect(h.controller.headphonesConnected, isTrue);
+    expect(await h.controller.setMonitorEnabled(true), isTrue);
+    expect(h.engine.monitorEnabled, isTrue);
+    expect(h.controller.monitorEnabled, isTrue);
+    h.controller.poll();
+    expect(h.controller.monitorState, MonitorState.running);
+    expect(h.controller.monitorLatencyMs.value, 25);
+
+    h.controller.setMonitorGain(-12);
+    expect(h.engine.monitorGainDb, -12);
+    await settle();
+    expect(h.store.recording?.monitorGainDb, -12);
+    h.controller.setMonitorGain(40);
+    expect(h.controller.recordingSettings.monitorGainDb, RecordingSettings.maxMonitorGainDb);
+
+    await h.controller.updateRecordingSettings(h.controller.recordingSettings.copyWith(sampleRate: 44100));
+    h.controller.poll();
+    expect(h.controller.monitorState, MonitorState.running);
+
+    expect(await h.controller.setMonitorEnabled(false), isTrue);
+    expect(h.engine.monitorEnabled, isFalse);
+    expect(h.controller.monitorLatencyMs.value, 0);
+  });
+
+  test('monitoring: feedback mematikan monitor dan memberi peringatan', () async {
+    h = Harness();
+    await h.controller.initialize();
+    await h.controller.setMonitorEnabled(true);
+    h.controller.poll();
+    h.engine.monitorState = MonitorState.feedback;
+    h.controller.poll();
+    expect(h.controller.monitorEnabled, isFalse);
+    expect(h.engine.monitorEnabled, isFalse);
+    expect(h.engine.monitorLog.last.$1, isFalse);
+    await settle();
+    expect(h.events.last.kind, RecorderEventKind.warning);
+    expect(h.events.last.message, contains('feedback'));
+  });
+
+  test('monitoring: headphone dicabut mematikan monitor', () async {
+    h = Harness();
+    h.platform.headphones = true;
+    await h.controller.initialize();
+    await h.controller.setMonitorEnabled(true);
+    h.platform.headphones = false;
+    h.platform.devicesChanged.add(null);
+    await settle();
+    expect(h.controller.headphonesConnected, isFalse);
+    expect(h.controller.monitorEnabled, isFalse);
+    expect(h.engine.monitorEnabled, isFalse);
+    expect(h.events.last.message, contains('Headphone terlepas'));
+  });
+
+  test('monitoring: kegagalan engine dilaporkan', () async {
+    h = Harness();
+    await h.controller.initialize();
+    h.engine.setMonitorResult = EngineResult.device;
+    expect(await h.controller.setMonitorEnabled(true), isFalse);
+    expect(h.controller.monitorEnabled, isFalse);
+    expect(h.controller.monitorState, MonitorState.error);
+    await settle();
+    expect(h.events.last.kind, RecorderEventKind.error);
+  });
+
   test('izin ditolak menahan input lalu dapat diminta ulang', () async {
     h = Harness(permission: MicPermissionStatus.denied, requestResult: MicPermissionStatus.denied);
     await h.controller.initialize();

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -12,8 +13,10 @@
 #include "compressor.h"
 #include "dsp_chain.h"
 #include "dsp_common.h"
+#include "equalizer.h"
 #include "gain.h"
 #include "high_pass.h"
+#include "monitor_buffer.h"
 #include "noise_gate.h"
 #include "noise_suppressor.h"
 #include "resampler.h"
@@ -828,6 +831,312 @@ void testHighPassCutoffSweepIsSmoothAndBypassExact() {
   CHECK(noise == original);
 }
 
+void configureFlatEq(Equalizer& eq) {
+  eq.setBand(0, 100.0f, 0.0f, 0.71f);
+  eq.setBand(1, 250.0f, 0.0f, 1.0f);
+  eq.setBand(2, 1000.0f, 0.0f, 1.0f);
+  eq.setBand(3, 3500.0f, 0.0f, 1.0f);
+  eq.setBand(4, 8000.0f, 0.0f, 0.71f);
+}
+
+void testEqualizerMagnitudeResponse() {
+  Equalizer eq;
+  eq.prepare(kSampleRate, 1);
+  configureFlatEq(eq);
+  eq.setEnabled(true);
+  eq.reset();
+  for (float f : {50.0f, 300.0f, 1000.0f, 5000.0f, 15000.0f}) {
+    CHECK_NEAR(eq.magnitudeDb(f), 0.0, 0.01);
+  }
+  eq.setBand(2, 1000.0f, 9.0f, 2.0f);
+  eq.reset();
+  CHECK_NEAR(eq.magnitudeDb(1000.0f), 9.0, 0.05);
+  CHECK(eq.magnitudeDb(250.0f) < 1.0f);
+  CHECK(eq.magnitudeDb(4000.0f) < 1.0f);
+  eq.setBand(2, 1000.0f, 0.0f, 1.0f);
+  eq.setBand(0, 120.0f, -12.0f, 0.71f);
+  eq.setBand(4, 6000.0f, 6.0f, 0.71f);
+  eq.reset();
+  CHECK_NEAR(eq.magnitudeDb(20.0f), -12.0, 0.3);
+  CHECK_NEAR(eq.magnitudeDb(120.0f), -6.0, 0.3);
+  CHECK_NEAR(eq.magnitudeDb(6000.0f), 3.0, 0.3);
+  CHECK_NEAR(eq.magnitudeDb(20000.0f), 6.0, 0.4);
+  CHECK(std::fabs(eq.magnitudeDb(1500.0f)) < 0.3f);
+  CHECK(Equalizer::bandType(0) == EqBandType::LowShelf);
+  CHECK(Equalizer::bandType(2) == EqBandType::Peak);
+  CHECK(Equalizer::bandType(4) == EqBandType::HighShelf);
+}
+
+void testEqualizerSineGain() {
+  struct Probe {
+    float frequency;
+    float expected_db;
+  };
+  const Probe probes[] = {{80.0f, 6.0f}, {1000.0f, -9.0f}, {2500.0f, 0.0f}};
+  for (const Probe& probe : probes) {
+    Equalizer eq;
+    eq.prepare(kSampleRate, 2);
+    configureFlatEq(eq);
+    eq.setBand(0, 200.0f, 6.0f, 0.71f);
+    eq.setBand(2, 1000.0f, -9.0f, 4.0f);
+    eq.setEnabled(true);
+    eq.reset();
+    auto signal = sineSignal(probe.frequency, -20.0f, frames(1.5f), 2);
+    processInBlocks(eq, signal, 2, 333);
+    const float measured = peakDb(signal, frames(0.5f), frames(1.5f), 2) + 20.0f;
+    CHECK_NEAR(measured, eq.magnitudeDb(probe.frequency), 0.1);
+    CHECK_NEAR(measured, probe.expected_db, 0.6);
+    CHECK(allFinite(signal));
+  }
+}
+
+void testEqualizerBypassIsBitExact() {
+  Equalizer eq;
+  eq.prepare(kSampleRate, 2);
+  eq.setBand(1, 300.0f, 12.0f, 3.0f);
+  eq.setBand(3, 4000.0f, -12.0f, 2.0f);
+  eq.setEnabled(false);
+  eq.reset();
+  auto noise = noiseSignal(-18.0f, frames(0.5f), 2);
+  const auto original = noise;
+  processInBlocks(eq, noise, 2);
+  CHECK(noise == original);
+
+  eq.setEnabled(true);
+  auto on = noiseSignal(-18.0f, frames(0.3f), 2, 77u);
+  processInBlocks(eq, on, 2);
+  eq.setEnabled(false);
+  auto tail = noiseSignal(-18.0f, frames(0.5f), 2, 99u);
+  const auto tail_original = tail;
+  processInBlocks(eq, tail, 2);
+  bool exact_after = true;
+  for (std::size_t i = static_cast<std::size_t>(frames(0.02f)) * 2; i < tail.size(); ++i) {
+    exact_after = exact_after && tail[i] == tail_original[i];
+  }
+  CHECK(exact_after);
+  CHECK(eq.bypassMix() == 0.0f);
+}
+
+void testEqualizerSweepIsSmoothAndFinite() {
+  Equalizer eq;
+  eq.prepare(44100.0f, 1);
+  configureFlatEq(eq);
+  eq.setEnabled(true);
+  eq.reset();
+  const int total = frames(2.0f);
+  auto signal = sineSignal(440.0f, -12.0f, total);
+  int step = 0;
+  for (int offset = 0; offset < total; offset += 256, ++step) {
+    const bool high = (step / 20) % 2 == 0;
+    eq.setBand(2, high ? 4000.0f : 300.0f, high ? 15.0f : -15.0f, high ? 8.0f : 0.3f);
+    eq.setBand(0, high ? 500.0f : 30.0f, high ? -15.0f : 15.0f, 0.3f);
+    eq.process(signal.data() + offset, std::min(256, total - offset));
+  }
+  CHECK(allFinite(signal));
+  CHECK(peakDb(signal, 0, total) < 12.0f);
+  const float natural = dbToGain(-12.0f + 15.0f) * 2.0f * static_cast<float>(kPi) * 440.0f / 44100.0f;
+  CHECK(maxStep(signal, frames(0.05f), total) < natural * 3.0f);
+  eq.setBand(2, 1000.0f, 3.0f, 1.0f);
+  eq.setBand(0, 100.0f, 0.0f, 0.71f);
+  auto settle = sineSignal(440.0f, -12.0f, frames(0.5f));
+  processInBlocks(eq, settle, 1);
+  CHECK(eq.settled());
+  auto tiny = constantSignal(1.0e-30f, frames(0.5f));
+  processInBlocks(eq, tiny, 1);
+  CHECK(allFinite(tiny));
+}
+
+void testChainEqualizerInOrder() {
+  ParameterBank params;
+  params.set(RV_PARAM_EQ_ENABLED, 1.0f);
+  params.set(RV_PARAM_EQ_BAND_FREQ(2), 1000.0f);
+  params.set(RV_PARAM_EQ_BAND_GAIN(2), 6.0f);
+  params.set(RV_PARAM_EQ_BAND_Q(2), 1.0f);
+  CHECK(!params.set(RV_PARAM_EQ_BAND_GAIN(2), std::nanf("")));
+  params.set(RV_PARAM_EQ_BAND_GAIN(4), 40.0f);
+  CHECK_NEAR(params.get(RV_PARAM_EQ_BAND_GAIN(4)), 15.0, 1e-6);
+  params.set(RV_PARAM_EQ_BAND_GAIN(4), 0.0f);
+  DspChain chain;
+  chain.prepare(kSampleRate, 1, params);
+  CHECK(chain.equalizer().enabled());
+  auto signal = sineSignal(1000.0f, -24.0f, frames(1.0f));
+  chainInBlocks(chain, signal, params);
+  CHECK_NEAR(peakDb(signal, frames(0.5f), frames(1.0f)), -18.0, 0.2);
+  params.set(RV_PARAM_EQ_ENABLED, 0.0f);
+  auto off = sineSignal(1000.0f, -24.0f, frames(0.5f));
+  const auto original = off;
+  chainInBlocks(chain, off, params);
+  bool exact_after = true;
+  for (int i = frames(0.02f); i < frames(0.5f); ++i) {
+    exact_after = exact_after && off[static_cast<std::size_t>(i)] == original[static_cast<std::size_t>(i)];
+  }
+  CHECK(exact_after);
+}
+
+std::vector<float> rampSignal(uint32_t frame_count, uint32_t channels, float start) {
+  std::vector<float> out(static_cast<std::size_t>(frame_count) * channels);
+  for (std::size_t i = 0; i < out.size(); ++i) {
+    out[i] = start + static_cast<float>(i) * 1.0e-6f;
+  }
+  return out;
+}
+
+void testMonitorBufferPrimesAndPasses() {
+  MonitorBuffer monitor;
+  monitor.prepare(48000, 2, 20, 60);
+  std::vector<float> out(480 * 2, -1.0f);
+  monitor.pull(out.data(), 480);
+  CHECK(std::all_of(out.begin(), out.end(), [](float v) { return v == 0.0f; }));
+  auto ignored = constantSignal(0.25f, 480, 2);
+  monitor.push(ignored.data(), 480);
+  monitor.pull(out.data(), 480);
+  CHECK(std::all_of(out.begin(), out.end(), [](float v) { return v == 0.0f; }));
+
+  monitor.start(0.0f);
+  auto block = constantSignal(0.25f, 480, 2);
+  monitor.push(block.data(), 480);
+  monitor.pull(out.data(), 480);
+  CHECK(std::all_of(out.begin(), out.end(), [](float v) { return v == 0.0f; }));
+  monitor.push(block.data(), 480);
+  monitor.push(block.data(), 480);
+  monitor.pull(out.data(), 480);
+  CHECK(out[0] < 0.25f * 0.01f);
+  CHECK(out[2 * 479] > 0.0f);
+  bool rising = true;
+  for (int f = 1; f < 480; ++f) {
+    rising = rising && out[static_cast<std::size_t>(f) * 2] >= out[static_cast<std::size_t>(f - 1) * 2];
+    rising = rising && out[static_cast<std::size_t>(f) * 2] == out[static_cast<std::size_t>(f) * 2 + 1];
+  }
+  CHECK(rising);
+  for (int i = 0; i < 4; ++i) {
+    monitor.push(block.data(), 480);
+    monitor.pull(out.data(), 480);
+  }
+  CHECK(std::all_of(out.begin(), out.end(), [](float v) { return v == 0.25f; }));
+  CHECK(monitor.latencyFrames() >= 480 && monitor.latencyFrames() <= 480 + 960);
+  CHECK(!monitor.tripped() && monitor.feeding());
+}
+
+void testMonitorBufferTrimsAndRecovers() {
+  MonitorBuffer monitor;
+  monitor.prepare(48000, 1, 20, 60);
+  monitor.start(0.0f);
+  auto block = rampSignal(480, 1, 0.1f);
+  for (int i = 0; i < 20; ++i) {
+    monitor.push(block.data(), 480);
+  }
+  std::vector<float> out(480);
+  monitor.pull(out.data(), 480);
+  CHECK(monitor.latencyFrames() <= 960 + 480);
+  for (int i = 0; i < 5; ++i) {
+    monitor.pull(out.data(), 480);
+  }
+  CHECK(std::all_of(out.begin(), out.end(), [](float v) { return v == 0.0f; }));
+  CHECK(monitor.feeding());
+  auto steady = constantSignal(0.5f, 480, 1);
+  for (int i = 0; i < 10; ++i) {
+    monitor.push(steady.data(), 480);
+    if (i >= 1) {
+      monitor.pull(out.data(), 480);
+    }
+  }
+  CHECK(std::all_of(out.begin(), out.end(), [](float v) { return v == 0.5f; }));
+
+  monitor.setGainDb(-6.0f);
+  for (int i = 0; i < 4; ++i) {
+    monitor.push(steady.data(), 480);
+    monitor.pull(out.data(), 480);
+  }
+  CHECK_NEAR(out.back(), 0.5 * dbToGain(-6.0f), 1e-5);
+  monitor.setGainDb(std::nanf(""));
+  monitor.setGainDb(100.0f);
+  for (int i = 0; i < 4; ++i) {
+    monitor.push(steady.data(), 480);
+    monitor.pull(out.data(), 480);
+  }
+  CHECK_NEAR(out.back(), 0.5 * dbToGain(12.0f), 1e-4);
+
+  monitor.stop();
+  monitor.push(steady.data(), 480);
+  monitor.pull(out.data(), 480);
+  CHECK(out.back() < 0.5f * dbToGain(12.0f) * 0.01f);
+  CHECK(out.front() > out[240]);
+  monitor.pull(out.data(), 480);
+  CHECK(std::all_of(out.begin(), out.end(), [](float v) { return v == 0.0f; }));
+}
+
+void testMonitorBufferFeedbackGuard() {
+  MonitorBuffer monitor;
+  monitor.prepare(48000, 1, 20, 60);
+  monitor.start(0.0f);
+  auto speech = sineSignal(300.0f, -3.0f, 480);
+  auto quiet = sineSignal(300.0f, -12.0f, 480);
+  for (int i = 0; i < 60; ++i) {
+    const auto& block = (i % 4 == 3) ? quiet : speech;
+    monitor.push(block.data(), 480);
+    std::vector<float> out(480);
+    monitor.pull(out.data(), 480);
+  }
+  CHECK(!monitor.tripped());
+  auto howl = sineSignal(2000.0f, -0.2f, 480);
+  int pushed = 0;
+  while (!monitor.tripped() && pushed < 200) {
+    monitor.push(howl.data(), 480);
+    ++pushed;
+  }
+  CHECK(monitor.tripped());
+  CHECK(!monitor.feeding());
+  CHECK(pushed * 480 >= static_cast<int>(48000 * MonitorBuffer::kFeedbackMs / 1000) / 2);
+  CHECK(pushed * 480 <= static_cast<int>(48000 * MonitorBuffer::kFeedbackMs / 1000) * 3);
+  std::vector<float> out(480);
+  for (int i = 0; i < 4; ++i) {
+    monitor.pull(out.data(), 480);
+  }
+  CHECK(std::all_of(out.begin(), out.end(), [](float v) { return v == 0.0f; }));
+
+  monitor.resetConsumer();
+  monitor.start(0.0f);
+  CHECK(!monitor.tripped() && monitor.feeding());
+  for (int i = 0; i < 8; ++i) {
+    monitor.push(quiet.data(), 480);
+    monitor.pull(out.data(), 480);
+  }
+  CHECK(!monitor.tripped());
+  CHECK(peakDb(out, 0, 480) > -13.0f);
+}
+
+void testMonitorBufferConcurrent() {
+  MonitorBuffer monitor;
+  monitor.prepare(48000, 2, 20, 60);
+  monitor.start(-3.0f);
+  std::atomic<bool> done{false};
+  std::atomic<bool> finite{true};
+  std::thread consumer([&] {
+    std::vector<float> out(256 * 2);
+    while (!done.load(std::memory_order_acquire)) {
+      monitor.pull(out.data(), 256);
+      for (float v : out) {
+        if (!std::isfinite(v) || std::fabs(v) > 1.0f) {
+          finite.store(false);
+        }
+      }
+      std::this_thread::yield();
+    }
+  });
+  auto block = sineSignal(440.0f, -6.0f, 240, 2);
+  for (int i = 0; i < 4000; ++i) {
+    monitor.push(block.data(), 240);
+    if (i % 500 == 0) {
+      monitor.setGainDb(static_cast<float>(-(i / 500)));
+    }
+    std::this_thread::yield();
+  }
+  done.store(true, std::memory_order_release);
+  consumer.join();
+  CHECK(finite.load());
+  CHECK(!monitor.tripped());
+}
+
 std::vector<float> runSuppressor(NoiseSuppressor& ns, std::vector<float> signal, int channels, int block) {
   processInBlocks(ns, signal, channels, block);
   return signal;
@@ -1200,6 +1509,15 @@ int main() {
       {"noise suppressor wet path aligned", testNoiseSuppressorWetPathIsAligned},
       {"noise suppressor block sizes and toggle", testNoiseSuppressorBlockSizesAndToggle},
       {"chain with new modules is safe", testChainWithNewModulesIsSafe},
+      {"equalizer magnitude response", testEqualizerMagnitudeResponse},
+      {"equalizer sine gain", testEqualizerSineGain},
+      {"equalizer bypass is bit exact", testEqualizerBypassIsBitExact},
+      {"equalizer sweep smooth and finite", testEqualizerSweepIsSmoothAndFinite},
+      {"chain equalizer in order", testChainEqualizerInOrder},
+      {"monitor buffer primes and passes", testMonitorBufferPrimesAndPasses},
+      {"monitor buffer trims and recovers", testMonitorBufferTrimsAndRecovers},
+      {"monitor buffer feedback guard", testMonitorBufferFeedbackGuard},
+      {"monitor buffer concurrent", testMonitorBufferConcurrent},
       {"ring buffer basics", testRingBufferBasics},
       {"ring buffer concurrent", testRingBufferConcurrent},
       {"wav writer pcm16", testWavWriterPcm16},
