@@ -2,6 +2,14 @@
 
 Semua perubahan penting pada Revoice dicatat di sini. Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/) dan penomoran versi mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
+## [0.4.1] - 2026-12-21
+
+### Diubah
+- Tampilan Android/mobile diperbarui agar lebih modern dan rapi:
+  - Dock kontrol rekam di bawah kini terpisah dengan sudut membulat, garis pemisah tipis, dan tombol **Rekam** lebih besar sebagai prioritas.
+  - Kartu Waveform/Spektrum kini dapat disembunyikan dan ditampilkan kembali dengan animasi halus untuk menghemat ruang layar di handphone.
+  - Tema diperhalus dengan sudut kartu 20px, AppBar bersih, dan NavigationBar yang lebih rapi.
+
 ## [0.4.0] - 2026-12-16
 
 ### Ditambahkan

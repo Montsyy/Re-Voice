@@ -56,33 +56,46 @@ class RecorderPage extends StatelessWidget {
             ],
           );
         }
+        final scheme = Theme.of(context).colorScheme;
         return Column(
           children: [
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
                 children: [
                   InputStatusBanner(recorder: recorder),
                   WaveformCard(recorder: recorder, height: 120),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
                   MetersCard(recorder: recorder),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
                   InputMonitorCard(recorder: recorder),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
                   LiveTranscriptCard(transcription: transcription, recorder: recorder),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
                   EffectsPanel(recorder: recorder, scrollable: false),
                 ],
               ),
             ),
-            Material(
-              elevation: 3,
-              color: Theme.of(context).colorScheme.surfaceContainer,
+            Container(
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainer,
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+                border: Border(
+                  top: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.6)),
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: scheme.shadow.withValues(alpha: 0.08),
+                    blurRadius: 16,
+                    offset: const Offset(0, -4),
+                  ),
+                ],
+              ),
               child: SafeArea(
                 top: false,
                 bottom: false,
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
                   child: TransportControls(recorder: recorder, compact: true),
                 ),
               ),
@@ -94,44 +107,72 @@ class RecorderPage extends StatelessWidget {
   }
 }
 
-class WaveformCard extends StatelessWidget {
+class WaveformCard extends StatefulWidget {
   const WaveformCard({super.key, required this.recorder, required this.height});
 
   final RecorderController recorder;
   final double height;
 
   @override
+  State<WaveformCard> createState() => _WaveformCardState();
+}
+
+class _WaveformCardState extends State<WaveformCard> {
+  bool _visible = true;
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Card(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+        padding: EdgeInsets.fromLTRB(16, 8, 8, _visible ? 12 : 8),
         child: ListenableBuilder(
-          listenable: recorder,
+          listenable: widget.recorder,
           builder: (context, _) => Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
                 children: [
                   Text('Waveform', style: theme.textTheme.titleSmall),
-                  const Spacer(),
-                  Flexible(
+                  const SizedBox(width: 8),
+                  Expanded(
                     child: Text(
-                      recorder.backendName,
+                      widget.recorder.backendName,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                     ),
                   ),
+                  TextButton.icon(
+                    key: const Key('waveform-toggle'),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    ),
+                    onPressed: () => setState(() => _visible = !_visible),
+                    icon: Icon(
+                      _visible ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                      size: 16,
+                    ),
+                    label: Text(_visible ? 'Sembunyikan' : 'Tampilkan'),
+                  ),
                 ],
               ),
-              const SizedBox(height: 8),
-              SizedBox(
-                height: height,
-                child: WaveformView(
-                  history: recorder.waveform,
-                  active: recorder.isInputActive,
-                  recording: recorder.isRecording && !recorder.isPaused,
-                ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeInOut,
+                child: _visible
+                    ? Padding(
+                        padding: const EdgeInsets.only(top: 6, right: 8),
+                        child: SizedBox(
+                          height: widget.height,
+                          child: WaveformView(
+                            history: widget.recorder.waveform,
+                            active: widget.recorder.isInputActive,
+                            recording: widget.recorder.isRecording && !widget.recorder.isPaused,
+                          ),
+                        ),
+                      )
+                    : const SizedBox.shrink(),
               ),
             ],
           ),

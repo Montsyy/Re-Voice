@@ -43,27 +43,29 @@ class TransportControls extends StatelessWidget {
           textAlign: TextAlign.center,
         );
         final buttons = Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisAlignment: compact ? MainAxisAlignment.spaceEvenly : MainAxisAlignment.center,
           children: [
             IconButton.filledTonal(
               key: const Key('pause-button'),
               iconSize: 28,
+              style: compact ? IconButton.styleFrom(minimumSize: const Size(52, 52)) : null,
               tooltip: paused ? 'Lanjutkan' : 'Jeda',
               onPressed: recording && !busy ? recorder.togglePause : null,
               icon: Icon(paused ? Icons.play_arrow_rounded : Icons.pause_rounded),
             ),
-            const SizedBox(width: 24),
+            if (!compact) const SizedBox(width: 24),
             RecordButton(
               key: const Key('record-button'),
               recording: recording,
               paused: paused,
-              size: compact ? 64 : 76,
+              size: compact ? 68 : 76,
               onPressed: !recording && !busy ? () => recorder.startRecording() : null,
             ),
-            const SizedBox(width: 24),
+            if (!compact) const SizedBox(width: 24),
             IconButton.filledTonal(
               key: const Key('stop-button'),
               iconSize: 28,
+              style: compact ? IconButton.styleFrom(minimumSize: const Size(52, 52)) : null,
               tooltip: 'Stop dan simpan',
               onPressed: recording && !busy ? () => recorder.stopRecording() : null,
               icon: const Icon(Icons.stop_rounded),
@@ -76,18 +78,21 @@ class TransportControls extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
+                  status,
+                  const SizedBox(width: 10),
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [status, const SizedBox(height: 4), timer],
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: info,
                     ),
                   ),
-                  Flexible(child: Align(alignment: Alignment.centerRight, child: info)),
                 ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
+              timer,
+              const SizedBox(height: 10),
               buttons,
             ],
           );
